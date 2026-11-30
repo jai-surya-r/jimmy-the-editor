@@ -7,6 +7,13 @@ import {
 import { OFFLINE } from './compositor.js';
 import { mediaUrl, post, socket } from './api.js';
 import { noteAudio } from './perf.js';
+import { createStore, loadPref, savePref } from './store.js';
+
+// The Edit page's mute (the speaker button by the transport): after everything else, so clip, track and Review
+// volumes stay as they are. Review plays at its own volume (it lifts the mute while it is open). Remembered.
+export const muteStore = createStore({ muted: !!loadPref('edit.muted', false) });
+export const applyMute = () => { if (graph) graph.out.gain.value = muteStore.get().muted ? 0 : 1; };
+export function setMuted(m) { muteStore.set({ muted: !!m }); savePref('edit.muted', !!m); applyMute(); }
 
 // Browsers refuse a playbackRate outside this range (the assignment throws), e.g. a 5% clip or a 4x clip shuttled at 8x.
 const mediaRate = (r) => Math.min(16, Math.max(0.0625, r));
@@ -19,8 +26,11 @@ export function audioGraph() {
     const actx = new AudioContext({ latencyHint: 'interactive' });
     const mix = actx.createGain(); // every clip plays into this; master is the Review page's volume after it
     const master = actx.createGain();
+    const out = actx.createGain(); // the Edit page's mute
+    out.gain.value = muteStore.get().muted ? 0 : 1;
     mix.connect(master);
-    master.connect(actx.destination);
+    master.connect(out);
+    out.connect(actx.destination);
     // the timeline's level meter: always two channels, so a mono clip shows on both sides
     const tap = actx.createGain();
     tap.channelCount = 2;
@@ -28,7 +38,7 @@ export function audioGraph() {
     const split = actx.createChannelSplitter(2);
     mix.connect(tap).connect(split);
     const meters = [0, 1].map((ch) => { const a = actx.createAnalyser(); a.fftSize = 2048; split.connect(a, ch); return a; });
-    graph = { actx, mix, master, meters };
+    graph = { actx, mix, master, out, meters };
   }
   return graph;
 }

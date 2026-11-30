@@ -34,7 +34,7 @@ function signature() {
   return `${cpu}|${CPU_COUNT}|${Math.round(os.totalmem() / 1024 ** 3)}|${st?.size || 0}|${TEST_VERSION}`;
 }
 
-function run(args, ms = 60000) {
+function run(args, ms = 180000) {
   return new Promise((resolve) => {
     const t0 = process.hrtime.bigint();
     const p = spawn(FFMPEG, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -61,10 +61,14 @@ export async function measure() {
   fs.mkdirSync(dir, { recursive: true });
   const clip = path.join(dir, `bench-${TEST_VERSION}.mp4`);
   if (!fs.existsSync(clip)) {
-    // 5 s of busy 1080p30 at a camera-like bitrate (OpenH264 is in every ffmpeg build Jimmy uses)
+    // 5 s of busy 1080p30 at a camera-like bitrate (OpenH264 is in every ffmpeg build Jimmy uses). Made under another
+    // name and renamed when complete: a clip cut short (Jimmy closed, the 3 min limit on a very slow machine) was
+    // kept and failed every later test.
+    const part = path.join(dir, `bench-${TEST_VERSION}-${process.pid}.part.mp4`);
     const made = await run(['-hide_banner', '-y', '-f', 'lavfi', '-i', `testsrc2=size=1920x1080:rate=30,noise=alls=12:allf=t`, '-frames:v', String(FRAMES),
-      '-c:v', 'libopenh264', '-b:v', '20M', '-pix_fmt', 'yuv420p', clip]);
-    if (!made.ok) throw new Error(`no test clip: ${made.err.trim().split('\n').pop()}`);
+      '-c:v', 'libopenh264', '-b:v', '20M', '-pix_fmt', 'yuv420p', part]);
+    if (!made.ok) { fs.rmSync(part, { force: true }); throw new Error(`no test clip: ${made.err.trim().split('\n').pop()}`); }
+    fs.renameSync(part, clip);
   }
   const decode = async (threads) => {
     const r = await run(['-hide_banner', '-threads', String(threads), '-i', clip, '-f', 'null', '-']);
@@ -101,8 +105,12 @@ const untouched = (cfg) => {
 };
 
 let testing = null;
+let lastError = null; // why the last test failed (Settings shows it, with "Test again")
+export const machineError = () => lastError;
 const listeners = new Set();
 export const onMachineChange = (fn) => listeners.add(fn);
+// told when a test starts and when it ends (done or failed), after "testing" has its new value
+const tell = (info) => { for (const fn of listeners) { try { fn(info); } catch (err) { console.warn('[machine]', err.message); } } };
 // Measure (or reuse the result while the hardware and ffmpeg are the same). force: "Test again" in Settings.
 export function testMachine({ force = false } = {}) {
   if (testing) return testing;
@@ -113,6 +121,8 @@ export function testMachine({ force = false } = {}) {
     const sig = signature();
     if (!force && cfg.machine?.sig === sig) return cfg.machine;
     const first = !cfg.machine;
+    lastError = null;
+    setImmediate(() => tell(null)); // "Testing…" in Settings
     const m = await measure();
     const info = {
       sig, at: Date.now(), cpu: (os.cpus()[0]?.model || '').replace(/\s+/g, ' ').trim(), cores: CPU_COUNT,
@@ -124,9 +134,11 @@ export function testMachine({ force = false } = {}) {
     // a first measurement on an install whose performance settings were never changed: use the tier's settings
     if (first && untouched(getConfig()) && TIER_SETTINGS[info.tier]) { await applyTier(info.tier); info.applied = true; }
     console.log(`[machine] ${info.cpu}, ${info.cores} threads, ${info.ramGB} GB: 1080p decode ${info.decodeFps} fps (one core ${info.decodeFps1}), JS ${info.jsMs} ms → ${info.tier}${info.applied ? ' (its settings applied)' : ''}`);
-    for (const fn of listeners) fn(info);
     return info;
-  })().catch((err) => { console.warn('[machine] test failed:', err.message); return null; }).finally(() => { testing = null; });
+  })().catch((err) => { console.warn('[machine] test failed:', err.message); lastError = err.message; return null; })
+    // (the editor hears of the result once testing is over: it was told while still "testing", and Settings
+    // kept showing "Testing…" until Jimmy was restarted)
+    .finally(() => { testing = null; setImmediate(() => tell(getConfig().machine || null)); });
   return testing;
 }
 export const machineTesting = () => !!testing;

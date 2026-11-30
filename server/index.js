@@ -37,7 +37,7 @@ import {
 } from './util.js';
 import { budget } from './budget.js';
 import { detectGpu, gpuInfo, onGpuChange, cleanGpuSettings } from './gpu.js';
-import { testMachine, onMachineChange, machineTesting, currentTier, TIERS, TIER_SETTINGS, TIER_LIMITS } from './machine.js';
+import { testMachine, onMachineChange, machineTesting, machineError, currentTier, TIERS, TIER_SETTINGS, TIER_LIMITS } from './machine.js';
 import { perflog } from './perflog.js';
 import { uid, guessMediaType, sequenceDuration, VIDEO_EXT, AUDIO_EXT, IMAGE_EXT } from '../public/js/core/model.js';
 
@@ -350,11 +350,12 @@ route('GET', '/api/state', async () => ({
   exactPause: getConfig().exactPause !== false,
   machine: machineState(),
   chatConnectors: getConfig().chatConnectors !== false,
+  chatAutoCompact: getConfig().chatAutoCompact !== false,
 }));
 // the machine test and the power tier, for Settings and the viewer (server/machine.js, server/tiers.js)
 function machineState() {
   const m = getConfig().machine || null;
-  return { measured: m, tier: currentTier(), profile: getConfig().performance?.profile || 'auto', testing: machineTesting(), settings: TIER_SETTINGS, limits: TIER_LIMITS };
+  return { measured: m, tier: currentTier(), profile: getConfig().performance?.profile || 'auto', testing: machineTesting(), error: machineError(), settings: TIER_SETTINGS, limits: TIER_LIMITS };
 }
 route('POST', '/api/machine/test', async () => {
   testMachine({ force: true }).catch(() => {});
@@ -394,6 +395,7 @@ route('POST', '/api/settings', async (req) => {
   if (body.scheduler) patch.scheduler = body.scheduler === 'classic' ? 'classic' : 'smart';
   if ('exactPause' in body) patch.exactPause = !!body.exactPause;
   if ('chatConnectors' in body) patch.chatConnectors = !!body.chatConnectors; // new chats only (chats.js)
+  if ('chatAutoCompact' in body) patch.chatAutoCompact = !!body.chatAutoCompact; // chats.js AUTO_COMPACT_AT
   // keyboard shortcut layouts (public/js/ui/keymap.js checks what's in them; here only the shape and size)
   if (body.keymap && typeof body.keymap === 'object') {
     const presets = {};
@@ -1071,13 +1073,19 @@ route('POST', '/api/p/:id/chat/start', async (req, { id }) => {
   const body = await readJsonBody(req);
   const kit = await kitLaunch(h.doc?.ip).catch(() => null);
   await setProjectAgent(id, body.agent);
-  const info = chats.start(id, h.dir, { mode: body.mode, sessionId: body.sessionId, model: agentFor(id) === 'codex' ? body.codexModel : body.model, effort: body.effort, permissionMode: body.permissionMode, configDir: accountFor(id), kit, agent: agentFor(id) });
+  const info = chats.start(id, h.dir, { mode: body.mode, sessionId: body.sessionId, model: agentFor(id) === 'codex' ? body.codexModel : body.model, effort: body.effort, permissionMode: body.permissionMode, configDir: accountFor(id), kit, agent: agentFor(id), restart: !!body.restart });
   // "New chat for this sequence": linked as soon as the chat has an id (after its first message)
   const s = chats.sessions.get(id);
   if (body.linkSequence && s && agentFor(id) !== 'codex' && h.doc?.sequences.some((x) => x.id === body.linkSequence)) {
     if (s.sessionId) { await setChatLink(h, body.linkSequence, s.sessionId); emitLinks(h); } else s.linkSeq = body.linkSequence;
   }
   return info;
+});
+// the chat footer's tools list: MCP servers, skills and plugins, each on or off for every chat (chats.js)
+route('GET', '/api/p/:id/chat/tools', async (_req, { id }) => chats.tools(id));
+route('POST', '/api/chat/tools', async (req) => {
+  const body = await readJsonBody(req);
+  return chats.setTool(body.kind, body.name, body.on !== false);
 });
 route('POST', '/api/p/:id/chat/stop', async (_req, { id }) => { chats.kill(id); return { ok: true }; });
 route('POST', '/api/p/:id/chat/send', async (req, { id }) => {

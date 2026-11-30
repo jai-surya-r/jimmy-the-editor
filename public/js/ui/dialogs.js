@@ -554,7 +554,7 @@ export function SettingsDialog({ close, init }) {
           { value: 'light', label: 'Light' }, { value: 'balanced', label: 'Balanced' }, { value: 'full', label: 'Full' }]} />
         <div class="field-row" style=${{ gap: '8px', alignItems: 'center' }}>
           <${Button} icon="gauge" disabled=${machine?.testing} onClick=${testAgain}>${machine?.testing ? 'Testing…' : 'Test this computer again'}</${Button}>
-          <span class="muted">${machine?.testing ? 'A few seconds…' : measured ? `${measured.cores} threads, ${Math.round(measured.ramGB)} GB, 1080p decode ${measured.decodeFps1} fps per core` : 'Not tested yet (it runs by itself shortly after Jimmy starts)'}</span>
+          <span class="muted">${machine?.testing ? 'Up to a minute; you can close Settings, Jimmy tells you when it is done' : machine?.error ? `The last test didn't finish: ${machine.error}` : measured ? `${measured.cores} threads, ${Math.round(measured.ramGB)} GB, 1080p decode ${measured.decodeFps1} fps per core` : 'Not tested yet (it runs by itself shortly after Jimmy starts)'}</span>
         </div>
       </div>
       <div class="dialog-hint">Jimmy tests this computer once (a few seconds, in the background) and picks how hard to work it. Light, for small laptops: one thing at a time, background work at idle priority, no background pre-rendering, proxies for video above 1080p or faster than 30 fps, and the preview at half size. Balanced: proxies above 1080p and fewer renders side by side. Full: everything as fast as the machine allows. Picking one sets the options below; you can still change them one by one. On any profile, the preview drops to half size by itself while playback can't keep up.</div>` : null}
@@ -622,8 +622,6 @@ export function SettingsDialog({ close, init }) {
           ${cacheDir ? html`<${Button} kind="ghost" onClick=${() => setCacheDir('')}>Reset</${Button}>` : null}</div>
         </div></div>
       <div class="dialog-hint">One folder for everything the app can rebuild: thumbnails, waveforms, preview proxies, pre-rendered chunks and temp files. Pick a folder on another drive to keep C: free; delete it any time (quit Jimmy first).</div>
-      <div class="field"><span>Projects folder</span><code class="codebox">${server?.projectsRoot}</code></div>
-      <div class="field"><span>Claude CLI for project folders</span><code class="codebox">node "${server?.appDir}/bin/vedit.mjs" status</code></div>
     </div>
   </${Modal}>`;
 }

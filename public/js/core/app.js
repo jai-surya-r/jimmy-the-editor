@@ -130,7 +130,15 @@ socket.on((msg) => {
     app.set((s) => ({ ...s, server: { ...s.server, gpu: msg.gpu } }));
     if (msg.gpu.failed && !was) notify(`The ${msg.gpu.failed.device} GPU failed during an export, so exports use the CPU until Jimmy restarts.`, 'error', { timeout: 10000 });
   } else if (msg.type === 'machine') {
+    const was = app.get().server?.machine;
     app.set((s) => ({ ...s, server: { ...s.server, machine: msg.machine } })); // the power tier (Settings, Viewer)
+    // a test that just ended (the first one by itself, or "Test again"): say what it found
+    const m = msg.machine;
+    if (was?.testing && !m.testing) {
+      const names = { light: 'Light', balanced: 'Balanced', full: 'Full' };
+      if (m.error) notify(`The computer test didn't finish: ${m.error}. Try "Test this computer again" in Settings › Performance.`, 'error', { timeout: 10000 });
+      else if (m.measured?.tier) notify(`Power profile: ${names[m.measured.tier] || m.measured.tier}${m.profile && m.profile !== 'auto' ? ` measured (you picked ${names[m.profile] || m.profile} in Settings, which stays)` : m.measured.applied ? '. Jimmy set its options for this computer.' : ' for this computer.'}`, 'success', { timeout: 8000 });
+    }
   } else if (msg.type === 'motion-stack') {
     app.set({ motionStack: msg.stack });
   } else if (msg.type === 'proxy-queue') {

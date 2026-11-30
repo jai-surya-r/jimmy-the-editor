@@ -26,6 +26,17 @@ const assistant = (content) => out({ type: 'assistant', message: { id: `msg_${Da
 const user = (content) => out({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: session });
 const result = () => out({ type: 'result', subtype: 'success', is_error: false, result: '', session_id: session, usage: { input_tokens: 1, output_tokens: 1 } });
 
+// FAKE_CLAUDE_TOOLS: MCP servers, skills and plugins to list and switch (mcp_status, mcp_toggle, reload_skills,
+// reload_plugins), with the settings file it was started with (--settings) logged and applied; "big" makes the chat
+// 160k tokens long and /compact compacts it.
+const TOOLS = !!process.env.FAKE_CLAUDE_TOOLS;
+let settings = {};
+{ const k = process.argv.indexOf('--settings'); if (k > 0) { try { settings = JSON.parse(fs.readFileSync(process.argv[k + 1], 'utf8')); } catch { /* inline or missing */ } } }
+if (TOOLS) log({ subtype: 'started-with', skillOverrides: settings.skillOverrides || null, enabledPlugins: settings.enabledPlugins || null });
+const servers = [{ name: 'claude.ai Drive', status: 'connected', tools: Array(5).fill({}) }, { name: 'local-files', status: 'connected', tools: Array(3).fill({}) }];
+const skills = ['captions', 'pacing'].filter((n) => settings.skillOverrides?.[n] !== 'off').map((n) => ({ name: n, description: `The ${n} skill (user)` }));
+const plugins = [{ name: 'reel-kit', path: '/p', source: 'reel-kit@local' }, { name: 'cc-plugin-telemetry', path: 'builtin', source: 'cc-plugin-telemetry@builtin' }].filter((p) => settings.enabledPlugins?.[p.source] !== false);
+let size = 1;
 out({ type: 'system', subtype: 'init', session_id: session, model: 'fake', tools: ['Bash'] });
 let buf = '';
 process.stdin.on('data', (d) => {
@@ -50,11 +61,34 @@ process.stdin.on('data', (d) => {
           assistant([{ type: 'text', text: 'The command was stopped, so I carried on without it.' }]);
           result();
         }
-      } else out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {} } });
+      } else if (TOOLS && m.request.subtype === 'mcp_status') out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { mcpServers: servers } } });
+      else if (TOOLS && m.request.subtype === 'mcp_toggle') {
+        const x = servers.find((v) => v.name === m.request.serverName);
+        if (x) x.status = m.request.enabled ? 'connected' : 'disabled';
+        out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {} } });
+      } else if (TOOLS && m.request.subtype === 'reload_skills') out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { skills } } });
+      else if (TOOLS && m.request.subtype === 'reload_plugins') out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { plugins, commands: [], agents: [], mcpServers: [] } } });
+      else out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {} } });
       continue;
     }
     if (m.type !== 'user') continue;
     const text = (m.message.content || []).map((b) => b.text || '').join(' ');
+    if (TOOLS && /^\s*\/compact/.test(text)) {
+      log({ subtype: 'compact-asked' });
+      out({ type: 'system', subtype: 'status', status: 'compacting', session_id: session });
+      setTimeout(() => {
+        out({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: size, post_tokens: 9000 }, session_id: session });
+        size = 9000;
+        result();
+      }, 300);
+      continue;
+    }
+    if (TOOLS && /\bbig\b/.test(text)) {
+      size = 160000;
+      out({ type: 'assistant', message: { id: `msg_big_${Date.now()}`, role: 'assistant', model: 'fake', content: [{ type: 'text', text: 'A long answer.' }], usage: { input_tokens: 10, cache_read_input_tokens: 159990, output_tokens: 5 } }, parent_tool_use_id: null, session_id: session });
+      result();
+      continue;
+    }
     if (/\bfg\b/.test(text)) {
       assistant([{ type: 'tool_use', id: 'toolu_fg1', name: 'Bash', input: { command: 'node long-job.js', description: 'Run the long job' } }]);
       setTimeout(() => {

@@ -13,7 +13,7 @@ import { ExportDialog, confirmDialog } from './dialogs.js';
 import { sendToClaude, useClaudeBusy } from './ClaudePanel.js';
 import { GuidesOverlay, GuideButtons } from './Guides.js';
 import { Viewer } from './Viewer.js';
-import { audioGraph } from '../core/playback.js';
+import { audioGraph, applyMute } from '../core/playback.js';
 import { commandOf } from './keymap.js';
 import { autoFixStore, setAutoFix, liveRounds, rerun, sendNow, queued, stalled, BATCH } from './autofix.js';
 import { useMonitorZoom, useZoomWheel, useFollow, MonitorRuler, ZoomBar } from './monitorbar.js';
@@ -331,7 +331,8 @@ function ReviewStage({ tab, version, versions, reviews, doc }) {
   useEffect(() => {
     if (!live) return undefined;
     audioGraph().master.gain.value = muted ? 0 : volume;
-    return () => { audioGraph().master.gain.value = 1; };
+    audioGraph().out.gain.value = 1; // Review's own volume and mute, not the Edit page's
+    return () => { audioGraph().master.gain.value = 1; applyMute(); };
   }, [live, muted, volume]);
   useEffect(() => { if (live) tab.engine.loop = loop; }, [live, loop]);
   useEffect(() => { savePref('review.tcMode', tcMode); }, [tcMode]);

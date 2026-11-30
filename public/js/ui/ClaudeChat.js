@@ -2,12 +2,12 @@
 // message bubbles, collapsible tool steps, permission cards, and a composer with voice typing,
 // attachments, timeline context, permission mode and model.
 // Sessions live outside Preact (one per project) so they survive tab switches.
-import { html, Icon } from './common.js';
+import { html, Icon, Modal, Toggle } from './common.js';
 import { Component, render } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { createStore, useStore, loadPref, savePref } from '../core/store.js';
 import { get, post } from '../core/api.js';
-import { notify } from '../core/notify.js';
+import { notify, openDialog } from '../core/notify.js';
 import { app } from '../core/app.js';
 import { timecode, clipEnd, trackLabel, findSequence } from '../core/model.js';
 import { markdown } from './markdown.js';
@@ -114,9 +114,9 @@ export function disposeChat(projectId) {
 
 // mode: 'new', 'continue' (the newest chat) or 'resume' with a sessionId (a chat from the history list);
 // linkSequence: a new chat for that sequence (linked once it has started)
-export async function startChat(projectId, mode = 'new', sessionId, { linkSequence } = {}) {
+export async function startChat(projectId, mode = 'new', sessionId, { linkSequence, restart } = {}) {
   const prefs = loadPref('chat.prefs', {});
-  return post(`/api/p/${projectId}/chat/start`, { mode, sessionId, linkSequence, model: prefs.model || '', codexModel: prefs.codexModel || '', effort: prefs.effort || '', permissionMode: prefs.permissionMode || 'default' });
+  return post(`/api/p/${projectId}/chat/start`, { mode, sessionId, linkSequence, restart, model: prefs.model || '', codexModel: prefs.codexModel || '', effort: prefs.effort || '', permissionMode: prefs.permissionMode || 'default' });
 }
 
 // Send a prompt from elsewhere in the editor (starts or continues the chat on the server if needed). With a
@@ -190,7 +190,8 @@ export function buildItems(log) {
         if (b.type === 'tool_use' && it.blocks.some((x) => x.id === b.id)) continue;
         it.blocks.push(b);
       }
-    } else if (m.type === 'compacted') items.push({ kind: 'note', text: `Conversation compacted${m.preTokens ? ` (was ${tokens(m.preTokens)} tokens)` : ''}`, key: `c${items.length}` });
+    } else if (m.type === 'note') items.push({ kind: 'note', text: m.text, key: `n${items.length}` });
+    else if (m.type === 'compacted') items.push({ kind: 'note', text: `Conversation compacted${m.preTokens ? ` (was ${tokens(m.preTokens)} tokens)` : ''}`, key: `c${items.length}` });
     else if (m.type === 'permission') items.push({ kind: 'permission', req: m, key: `p${m.id}` });
     else if (m.type === 'permission-answer') answers.set(m.id, m);
     else if (m.type === 'result') {
@@ -388,7 +389,7 @@ function McpSwitch({ pid, info, busy, running }) {
     try {
       await post('/api/settings', { chatConnectors: !on });
       app.set((x) => ({ ...x, server: { ...x.server, chatConnectors: !on } }));
-      if (running && !busy && info?.sessionId) await startChat(pid, 'resume', info.sessionId);
+      if (running && !busy && info?.sessionId) await startChat(pid, 'resume', info.sessionId, { restart: true });
       else if (running) notify(`claude.ai connectors ${on ? 'off' : 'on'} from this chat's next start (it is busy now)`, 'info');
     } catch (e) { notify(e.message, 'error'); } finally { setSaving(false); }
   };
@@ -396,6 +397,68 @@ function McpSwitch({ pid, info, busy, running }) {
     title=${on ? `claude.ai connectors are on: the chat has the same MCP tools as Claude in a terminal${n ? ` (${n} connected)` : ''}. Click to turn them off (MCP servers set up in Claude Code itself stay).` : 'claude.ai connectors are off: only MCP servers set up in Claude Code itself. Click to turn them on.'}>
     <span class="cc-mcp-dot"></span><${Icon} name="layers" size=${12} />MCP ${saving ? '…' : on ? 'on' : 'off'}
   </button>`;
+}
+
+// Auto compact: a chat over 150k tokens is compacted right after the reply that took it there (chats.js
+// AUTO_COMPACT_AT), while the cache is warm. One setting for every chat.
+function AutoCompactSwitch({ info }) {
+  const on = useStore(app, (x) => x.server?.chatAutoCompact !== false);
+  if (info?.agent === 'codex') return null;
+  const flip = async () => {
+    try {
+      await post('/api/settings', { chatAutoCompact: !on });
+      app.set((x) => ({ ...x, server: { ...x.server, chatAutoCompact: !on } }));
+    } catch (e) { notify(e.message, 'error'); }
+  };
+  return html`<button class=${`cc-mcp-switch ${on ? 'is-on' : ''}`} aria-pressed=${on} onClick=${flip}
+    title=${on ? 'Auto compact is on: once a chat is over 150k tokens, it is compacted (replaced by a summary) right after that reply, while the cache is warm. Click to turn it off.' : 'Auto compact is off: compact long chats yourself (the Compact button shows from 150k tokens). Click to turn it on.'}>
+    <span class="cc-mcp-dot"></span>Auto compact ${on ? 'on' : 'off'}
+  </button>`;
+}
+
+// The tools list: every MCP server (claude.ai connectors and Claude Code's own), skill and plugin, each on or off
+// for every chat. MCP servers change at once; skills and plugins when the chat starts again (an idle chat on screen
+// restarts on the same conversation when the list closes).
+function ToolsDialog({ close, pid, info, running, busy }) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  const [changed, setChanged] = useState(false);
+  const [q, setQ] = useState('');
+  const load = () => get(`/api/p/${pid}/chat/tools`).then(setData).catch((e) => setErr(e.message));
+  useEffect(() => { load(); }, []);
+  const flip = async (kind, name, on) => {
+    setData((d) => ({ ...d, [kind]: d[kind].map((x) => ((kind === 'plugins' ? x.source : x.name) === name ? { ...x, on } : x)) }));
+    try {
+      const r = await post('/api/chat/tools', { kind, name, on });
+      if (r.restart) setChanged(true);
+      if (kind === 'mcp') load();
+    } catch (e) { notify(e.message, 'error'); load(); }
+  };
+  const done = async () => {
+    close();
+    if (changed && running && !busy && info?.sessionId) await startChat(pid, 'resume', info.sessionId, { restart: true }).catch((e) => notify(e.message, 'error'));
+    else if (changed && running) notify('Skills and plugins change from this chat\'s next start (it is busy now)', 'info');
+  };
+  const match = (x) => !q || `${x.name} ${x.description || ''}`.toLowerCase().includes(q.toLowerCase());
+  const section = (title, kind, items, hint) => html`<div class="cc-tools-sec">
+    <div class="cc-tools-head"><b>${title}</b><span class="muted">${items.filter((x) => x.on).length} of ${items.length} on</span></div>
+    ${hint ? html`<div class="muted cc-tools-hint">${hint}</div>` : null}
+    ${items.filter(match).map((x) => html`<div class="cc-tools-row" key=${x.source || x.name}>
+      <div class="cc-tools-name"><span>${x.name}</span>${kind === 'mcp' && x.on ? html`<span class="muted">${x.status === 'connected' ? (x.tools != null ? ` · ${x.tools} tools` : ' · connected') : ` · ${x.status}`}</span>` : null}
+        ${x.description ? html`<div class="muted cc-tools-desc">${x.description}</div>` : null}</div>
+      <${Toggle} checked=${x.on} onChange=${(v) => flip(kind, kind === 'plugins' ? x.source : x.name, v)} />
+    </div>`)}
+    ${!items.length ? html`<div class="muted cc-tools-hint">None.</div>` : null}
+  </div>`;
+  return html`<${Modal} title="Chat tools" onClose=${done} width=${520} class="cc-tools"
+    footer=${html`<span class="muted" style=${{ marginRight: 'auto' }}>For every chat in Jimmy</span><button class="btn btn-primary" onClick=${done}>Done</button>`}>
+    ${err ? html`<div class="error-box">${err}</div>` : !data ? html`<div class="muted"><span class="spinner spinner-xs"></span> Asking Claude what it has…</div>` : html`
+      ${!data.running ? html`<div class="muted cc-tools-hint">Start the chat to see everything it has; what you turned off is listed.</div>` : null}
+      <input class="text-input" placeholder="Filter" value=${q} onInput=${(e) => setQ(e.target.value)} />
+      ${section('MCP servers and connectors', 'mcp', data.mcp, 'Changes at once. Claude Code keeps it for this project folder, as /mcp does in a terminal.')}
+      ${section('Skills', 'skills', data.skills, 'From the chat\'s next start.')}
+      ${section('Plugins', 'plugins', data.plugins, 'From the chat\'s next start.')}`}
+  </${Modal}>`;
 }
 
 export function Limits({ limits }) {
@@ -427,8 +490,10 @@ export function Limits({ limits }) {
 // How long the conversation is. Claude re-reads all of it on every step, so a long chat uses the
 // account's limit faster. Compacting pays off when the cache is cold (the next message re-sends everything at full
 // price anyway): offered from COLD_WARN. While the cache is warm, re-reading costs about a tenth and compacting would
-// throw that away: offered only from WARM_WARN. The bar is scaled to CONTEXT_HIGH.
-const COLD_WARN = 150000, WARM_WARN = 500000, CONTEXT_HIGH = 700000;
+// throw that away, but a chat this long costs on every step anyway: offered from WARM_WARN too (the person decides;
+// Auto compact, under the message box, does it by itself right after the reply that passes it). The bar is scaled
+// to CONTEXT_HIGH.
+const COLD_WARN = 150000, WARM_WARN = 150000, CONTEXT_HIGH = 700000;
 export function Context({ info, busy, running, onCompact, onNew }) {
   // the cache countdown moves on its own: redraw every 30 s
   const [, tick] = useState(0);
@@ -932,7 +997,13 @@ Output: ${u.output.toLocaleString()} (Claude's writing and thinking)`;
           <${Limits} limits=${info.limits} />
           <${McpLine} mcp=${info.mcp} />
         </div>
-        <${McpSwitch} pid=${pid} info=${info} busy=${busy} running=${running} />
+        <div class="cc-foot-side">
+          <div class="cc-foot-row">
+            <${McpSwitch} pid=${pid} info=${info} busy=${busy} running=${running} />
+            ${info?.agent !== 'codex' ? html`<button class="cc-tools-btn" title="Choose which MCP servers, connectors, skills and plugins the chat may use" onClick=${() => openDialog(ToolsDialog, { pid, info, running, busy })}><${Icon} name="sliders" size=${13} /></button>` : null}
+          </div>
+          <${AutoCompactSwitch} info=${info} />
+        </div>
       </div>
       <div class="cc-hint">${st.connected ? html`Enter to send · Shift+Enter for a new line${busy ? ' · Esc to stop' : ''}` : 'Reconnecting…'}</div>
     </div>

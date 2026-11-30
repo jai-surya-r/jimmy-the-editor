@@ -13,6 +13,7 @@ import { setPropAt, linkedIds } from '../core/ops.js';
 import { GuidesOverlay, GuideButtons } from './Guides.js';
 import { LiveMotionLayers } from './motion.js';
 import { shortcutLabel } from './keymap.js';
+import { muteStore, setMuted } from '../core/playback.js';
 
 const QUALITY = { auto: 1, full: 1, half: 0.5, quarter: 0.25, eighth: 0.125 };
 
@@ -26,9 +27,8 @@ export function Viewer({ tab, readOnly = false, children = null }) {
   // (playback.js stutter sets autoHalf; picking a size in the menu clears it)
   const tierCap = useStore(app, (s) => { const m = s.server?.machine; return m?.limits?.[m.tier]?.previewCap ?? 1; });
   const autoHalf = useStore(tab.ui, (s) => !!s.autoHalf);
-  // (Windows only for now: on a Mac the preview works as it did)
-  const onWindows = useStore(app, (s) => s.server?.platform === 'win32');
-  const autoCap = onWindows ? Math.min(tierCap, autoHalf ? 0.5 : 1) : 1;
+  // (the power tier is measured on Windows only; half size when playback can't keep up works everywhere)
+  const autoCap = Math.min(tierCap, autoHalf ? 0.5 : 1);
   const safe = useStore(tab.ui, (s) => s.safeArea);
   const rulers = useStore(tab.ui, (s) => s.rulers);
   const wrapRef = useRef(null);
@@ -153,13 +153,44 @@ export function Viewer({ tab, readOnly = false, children = null }) {
     return () => { cancelAnimationFrame(raf); clearTimeout(timer); offWake.forEach((f) => f()); off(); tab.engine.suspend(); };
   }, [tab]);
 
+  // The last complete frame. A busy computer (another heavy program, renders) can leave a clip's video without a
+  // decoded frame for a moment (and a new preview size clears the canvas): that frame would be drawn without the
+  // clip, a black picture. Instead the last complete frame stays up, for 1.5 s at most (a clip that is really not
+  // ready, like a proxy being made, then shows as it is).
+  const held = useRef({ canvas: null, since: 0 });
   function draw() {
     const canvas = canvasRef.current;
     const s = tab.playSeq;
     if (!canvas || !s) return;
     const k = canvas.width / s.width;
-    const env = { seq: s, mediaById: tab.mediaById, t: tab.engine.t, scale: k, frame: tab.engine.frame, getSource: (l) => tab.engine.getSource(l), projectId: tab.projectId, liveMotion: true };
-    composeFrame(canvas.getContext('2d'), env);
+    let missing = false;
+    const getSource = (l) => {
+      const src = tab.engine.getSource(l);
+      if (src == null && (l.clip.type === 'video' || l.clip.type === 'image')) missing = true;
+      return src;
+    };
+    const env = { seq: s, mediaById: tab.mediaById, t: tab.engine.t, scale: k, frame: tab.engine.frame, getSource, projectId: tab.projectId, liveMotion: true };
+    const ctx = canvas.getContext('2d');
+    composeFrame(ctx, env);
+    const h = held.current;
+    const now = performance.now();
+    if (missing) {
+      if (!h.since) h.since = now;
+      if (h.canvas && now - h.since < 1500) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.drawImage(h.canvas, 0, 0, canvas.width, canvas.height);
+        ctx.restore();
+        tab.engine.invalidate(60); // look again soon
+      }
+    } else {
+      h.since = 0;
+      if (!h.canvas) h.canvas = document.createElement('canvas');
+      if (h.canvas.width !== canvas.width || h.canvas.height !== canvas.height) { h.canvas.width = canvas.width; h.canvas.height = canvas.height; }
+      h.canvas.getContext('2d').drawImage(canvas, 0, 0);
+    }
     drawOverlay();
   }
 
@@ -458,6 +489,7 @@ function Transport({ tab, seq }) {
   const t = useStore(tab.time, (s) => s.t);
   const playing = useStore(tab.time, (s) => s.playing);
   const [loop, setLoop] = useState(tab.engine.loop);
+  const muted = useStore(muteStore, (s) => s.muted);
   const dur = sequenceDuration(seq);
   const eng = tab.engine;
   return html`<div class="transport">
@@ -473,6 +505,7 @@ function Transport({ tab, seq }) {
       <${IconButton} icon="loop" title="Loop playback (in/out range if set)" active=${loop} onClick=${() => { eng.loop = !eng.loop; setLoop(eng.loop); }} />
     </div>
     <div class="transport-right">
+      <${IconButton} icon=${muted ? 'volumeX' : 'volume'} title=${muted ? 'Sound is muted: click to hear it again' : 'Mute the sound while you edit'} active=${muted} onClick=${() => setMuted(!muted)} />
       <div class="tc tc-dur" title="Sequence duration">${timecode(dur, seq.fps)}</div>
     </div>
   </div>`;

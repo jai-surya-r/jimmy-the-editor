@@ -8,13 +8,16 @@ import { FFMPEG } from './ffmpeg.js';
 import { checksDir } from './cachedir.js';
 
 const FILE = path.join(DATA_DIR, 'claude-session-settings.json');
-let written = null; // the checks folder the file was written for
+let written = null; // what the file was written with
 
-export function sessionSettingsFile() {
+// extra: settings from the chat's tool choices (chats.js chatOffSettings: skillOverrides, enabledPlugins)
+export function sessionSettingsFile(extra = {}) {
   const checks = checksDir();
-  if (written === checks) return FILE;
+  const key = JSON.stringify([checks, extra]);
+  if (written === key) return FILE;
   const q = (s) => `"${s}"`;
   const settings = {
+    ...extra,
     permissions: { additionalDirectories: [checks] },
     hooks: {
       PreToolUse: [{ matcher: 'Read', hooks: [{ type: 'command', timeout: 30,
@@ -23,6 +26,6 @@ export function sessionSettingsFile() {
   };
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(FILE, JSON.stringify(settings, null, 2));
-  written = checks;
+  written = key;
   return FILE;
 }

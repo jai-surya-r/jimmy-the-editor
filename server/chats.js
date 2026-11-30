@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { APP_DIR, DATA_DIR, readJsonSafe, scriptEnv } from './util.js';
 import { agentPath } from './agents.js';
 import { applyConfigDir, SESSION_VARS, accountStatus, DEFAULT_DIR } from './accounts.js';
-import { getConfig } from './config.js';
+import { getConfig, updateConfig } from './config.js';
 import { sessionSettingsFile } from './claudehooks.js';
 import { ensureClaudeMd } from './claudemd.js';
 import { historyDir, projectChats, bringChat, chatName } from './chathistory.js';
@@ -25,6 +25,24 @@ const MODELS_FILE = path.join(DATA_DIR, 'claude-models.json');
 const LIMITS_FILE = path.join(DATA_DIR, 'claude-limits.json');
 const accountKey = (configDir) => path.resolve(configDir || path.join(os.homedir(), '.claude')).toLowerCase();
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+// Chats compact by themselves once this long (Settings in the chat footer: "Auto compact", on by default): right
+// after the reply that took them over it, while the cache is still warm, so the summary costs a tenth.
+export const AUTO_COMPACT_AT = 150000;
+// What the person turned off for every chat (the chat footer's tools list): MCP servers by name (applied with
+// Claude Code's own mcp_toggle once the chat runs), skills by name and plugins by "name@marketplace" (in the
+// settings the chat starts with). getConfig().chatOff = { mcp: [], skills: [], plugins: [] }
+export const chatOff = () => {
+  const o = getConfig().chatOff || {};
+  const list = (x) => (Array.isArray(x) ? x.filter((v) => typeof v === 'string') : []);
+  return { mcp: list(o.mcp), skills: list(o.skills), plugins: list(o.plugins) };
+};
+const chatOffSettings = () => {
+  const o = chatOff();
+  return {
+    ...(o.skills.length ? { skillOverrides: Object.fromEntries(o.skills.map((n) => [n, 'off'])) } : {}),
+    ...(o.plugins.length ? { enabledPlugins: Object.fromEntries(o.plugins.map((n) => [n, false])) } : {}),
+  };
+};
 const NOTE_RE = /^\s*<(jimmy-sequence|task-notification)/; // the sequence note sent with each message to a linked chat; Claude Code's own background notes
 // A note about Claude Code's own housekeeping: Claude answers it, nobody needs to hear about that (ClaudeChat.js hides it).
 const HOUSEKEEPING_RE = /^\s*<task-notification>[\s\S]*(Monitor expired|didn't finish before the previous session ended)/;
@@ -136,11 +154,13 @@ export class ChatManager {
     return this._cx.list;
   }
 
-  start(projectId, cwd, { mode = 'new', sessionId, model = '', effort = '', permissionMode = 'default', configDir, kit, agent = 'claude' } = {}) {
+  start(projectId, cwd, { mode = 'new', sessionId, model = '', effort = '', permissionMode = 'default', configDir, kit, agent = 'claude', restart = false } = {}) {
     // the chat to open: a picked one, or the newest for 'continue' (from any account)
     const want = agent === 'codex' ? null : mode === 'resume' ? sessionId : mode === 'continue' ? projectChats(cwd)[0]?.id : null;
     const live = want ? [...(this.background.get(projectId) || [])].find((b) => b.sessionId === want) : null;
     const cur = this.sessions.get(projectId);
+    // restart: the same chat in a new process (settings it starts with changed: skills, plugins, connectors), when idle
+    if (restart && cur?.running && !cur.busy && !cur.compacting && cur.sessionId === want && cur.agent !== 'codex') { this.sessions.delete(projectId); this.stop(cur); return this.start(projectId, cwd, { mode, sessionId, model, effort, permissionMode, configDir, kit, agent }); }
     if (cur && want && cur.sessionId === want && cur.running && (!configDir || cur.configDir === configDir)) return this.info(projectId);
     this.park(projectId);
     // a chat still live in the background comes back as it is (one busy on another account too; an idle one reopens)
@@ -192,7 +212,7 @@ export class ChatManager {
     // the editor's own CLI never needs a permission prompt
     args.push('--allowedTools', 'Bash(vedit:*)', 'Bash(vedit *)');
     if (kit) args.push('--plugin-dir', kit.pluginDir, '--append-system-prompt-file', kit.promptFile);
-    args.push('--settings', sessionSettingsFile());
+    args.push('--settings', sessionSettingsFile(chatOffSettings()));
 
     const binDir = path.join(APP_DIR, 'bin');
     // lets vedit ask which chat it runs in (and so which sequence it works on)
@@ -286,6 +306,7 @@ export class ChatManager {
       const r = await this.ask(s, { subtype: 'mcp_status' });
       if (!r || r.subtype !== 'success') break; // a CLI that doesn't know the request: go on
       s.mcp = (r.response?.mcpServers || []).map((x) => ({ name: x.name, status: x.status, tools: x.tools?.length ?? null }));
+      if (await this.applyMcpOff(s)) continue;
       // the account's claude.ai connectors join the list only after the CLI has asked claude.ai for them (~0.5 s):
       // done when nothing is connecting and the list stayed the same for two looks, a second or more after start
       const now = JSON.stringify(s.mcp);
@@ -306,6 +327,60 @@ export class ChatManager {
     if (r?.subtype !== 'success') return;
     const list = (r.response?.mcpServers || []).map((x) => ({ name: x.name, status: x.status, tools: x.tools?.length ?? null }));
     if (JSON.stringify(list) !== JSON.stringify(s.mcp)) { s.mcp = list; this.status(s); }
+    if (await this.applyMcpOff(s)) this.refreshMcp(s);
+  }
+  // Servers on the "off" list that this chat still has switched on (a connector listed late, a new chat): off.
+  // (Claude Code keeps the choice for the project folder, as /mcp disable in a terminal does.) true: some changed.
+  async applyMcpOff(s) {
+    const off = new Set(chatOff().mcp);
+    const turn = (s.mcp || []).filter((x) => off.has(x.name) && x.status !== 'disabled');
+    for (const x of turn) await this.ask(s, { subtype: 'mcp_toggle', serverName: x.name, enabled: false }, 5000);
+    return turn.length > 0;
+  }
+
+  // Every running Claude chat (shown or in the background)
+  allRunning() {
+    return [...this.sessions.values(), ...[...this.background.values()].flatMap((x) => [...x])].filter((s) => s?.running && s.agent !== 'codex' && s.proc);
+  }
+  // What a project's chat can use, and what is turned off: { mcp: [{ name, status, tools, on }], skills: [{ name,
+  // description, on }], plugins: [{ name, source, on }], running }. Skills and plugins are asked of the running chat
+  // (Claude Code's reload_skills / reload_plugins, not while it is busy: then the last answer); the ones turned off
+  // aren't listed by Claude Code any more, so the off list adds them.
+  async tools(projectId) {
+    const s = this.sessions.get(projectId);
+    const off = chatOff();
+    const live = s?.running && s.agent !== 'codex' && s.proc ? s : null;
+    if (live && !live.busy && !live.compacting) {
+      const sk = await this.ask(live, { subtype: 'reload_skills' }, 8000);
+      if (sk?.subtype === 'success') live.skillList = (sk.response?.skills || []).map((x) => ({ name: x.name, description: String(x.description || '').slice(0, 240) }));
+      const pl = await this.ask(live, { subtype: 'reload_plugins' }, 15000);
+      if (pl?.subtype === 'success') live.pluginList = (pl.response?.plugins || []).filter((x) => !/@builtin$/.test(x.source || '')).map((x) => ({ name: x.name, source: x.source || x.name }));
+      await this.refreshMcp(live);
+    }
+    const merge = (list, names, key) => {
+      const out = (list || []).map((x) => ({ ...x, on: !names.includes(x[key]) }));
+      for (const n of names) if (!out.some((x) => x[key] === n)) out.push({ name: n, [key]: n, on: false });
+      return out.sort((a, b) => a.name.localeCompare(b.name));
+    };
+    const mcp = (live?.mcp || []).map((x) => ({ ...x, on: x.status !== 'disabled' }));
+    for (const n of off.mcp) if (!mcp.some((x) => x.name === n)) mcp.push({ name: n, status: 'disabled', tools: null, on: false });
+    return { running: !!live, busy: !!live?.busy, mcp, skills: merge(live?.skillList, off.skills, 'name'), plugins: merge(live?.pluginList, off.plugins, 'source') };
+  }
+  // Turn one on or off for every chat. MCP servers change at once in every running chat; skills and plugins from
+  // a chat's next start (the editor restarts the chat on screen when it is idle). Returns whether a restart is needed.
+  async setTool(kind, name, on) {
+    const off = chatOff();
+    if (!['mcp', 'skills', 'plugins'].includes(kind) || typeof name !== 'string' || !name) throw new Error('bad tool');
+    const set = new Set(off[kind]);
+    if (on) set.delete(name); else set.add(name);
+    await updateConfig({ chatOff: { ...off, [kind]: [...set] } });
+    if (kind !== 'mcp') return { restart: true };
+    for (const s of this.allRunning()) {
+      if (!(s.mcp || []).some((x) => x.name === name)) continue;
+      await this.ask(s, { subtype: 'mcp_toggle', serverName: name, enabled: !!on }, 8000);
+      await this.refreshMcp(s);
+    }
+    return { restart: false };
   }
 
   // Codex: no long-running process; each message runs one `codex exec` turn on the same thread.
@@ -565,6 +640,11 @@ export class ChatManager {
       this.status(s);
       if (!quiet || m.is_error) this.notice(s, m.is_error ? 'error' : 'done');
       s.quiet = false;
+      if (!m.is_error && getConfig().chatAutoCompact !== false && (s.context || 0) >= AUTO_COMPACT_AT && !s.autoCompacted) {
+        // once per reply: a compact that didn't make it shorter isn't tried again until the next reply
+        s.autoCompacted = true;
+        setTimeout(() => { if (s.running && !s.busy && !s.compacting && this.sendTo(s, '/compact')) this.push(s, { type: 'note', text: `Compacting by itself: the chat was over ${Math.round(AUTO_COMPACT_AT / 1000)}k tokens (Auto compact, under the message box).` }); }, 1500);
+      } else s.autoCompacted = false;
       return;
     }
     if (m.type === 'user' || m.type === 'assistant') {
