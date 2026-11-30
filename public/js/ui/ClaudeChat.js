@@ -399,8 +399,9 @@ function McpSwitch({ pid, info, busy, running }) {
   </button>`;
 }
 
-// Auto compact: a chat over 150k tokens is compacted right after the reply that took it there (chats.js
-// AUTO_COMPACT_AT), while the cache is warm. One setting for every chat.
+// Auto compact (chats.js AUTO_COMPACT_WARM / _COLD): a chat over 500k is compacted right after the reply that took
+// it there (cache warm); one over 150k whose cache has run out is compacted before the next message. One setting for
+// every chat.
 function AutoCompactSwitch({ info }) {
   const on = useStore(app, (x) => x.server?.chatAutoCompact !== false);
   if (info?.agent === 'codex') return null;
@@ -411,7 +412,7 @@ function AutoCompactSwitch({ info }) {
     } catch (e) { notify(e.message, 'error'); }
   };
   return html`<button class=${`cc-mcp-switch ${on ? 'is-on' : ''}`} aria-pressed=${on} onClick=${flip}
-    title=${on ? 'Auto compact is on: once a chat is over 150k tokens, it is compacted (replaced by a summary) right after that reply, while the cache is warm. Click to turn it off.' : 'Auto compact is off: compact long chats yourself (the Compact button shows from 150k tokens). Click to turn it on.'}>
+    title=${on ? 'Auto compact is on: a chat over 500k tokens is compacted (replaced by a summary) right after that reply, while the cache is warm; one over 150k whose cache has run out is compacted before your next message. Click to turn it off.' : 'Auto compact is off: compact long chats yourself (the Compact button shows from 150k tokens). Click to turn it on.'}>
     <span class="cc-mcp-dot"></span>Auto compact ${on ? 'on' : 'off'}
   </button>`;
 }

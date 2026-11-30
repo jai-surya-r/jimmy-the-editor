@@ -25,9 +25,15 @@ const MODELS_FILE = path.join(DATA_DIR, 'claude-models.json');
 const LIMITS_FILE = path.join(DATA_DIR, 'claude-limits.json');
 const accountKey = (configDir) => path.resolve(configDir || path.join(os.homedir(), '.claude')).toLowerCase();
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-// Chats compact by themselves once this long (Settings in the chat footer: "Auto compact", on by default): right
-// after the reply that took them over it, while the cache is still warm, so the summary costs a tenth.
-export const AUTO_COMPACT_AT = 150000;
+// Chats compact by themselves (the chat footer's "Auto compact", on by default), at two sizes:
+//   warm  500k: right after the reply that took the chat over it (the cache is warm: re-reading the chat costs a
+//         tenth, so a long chat is cheap to keep going, and the summary itself is cheap to make)
+//   cold  150k: when a message is sent to a chat whose cache has run out (the whole chat would be sent again at
+//         full price anyway): compacted first, then the message goes
+export const AUTO_COMPACT_WARM = 500000;
+export const AUTO_COMPACT_COLD = 150000;
+// (JIMMY_TEST_CACHE_TTL: tests, a cache that runs out in that many ms)
+const cacheCold = (s) => !!s.lastCallAt && Date.now() > s.lastCallAt + (Number(process.env.JIMMY_TEST_CACHE_TTL) || s.cacheTtl || 3600e3);
 // What the person turned off for every chat (the chat footer's tools list): MCP servers by name (applied with
 // Claude Code's own mcp_toggle once the chat runs), skills by name and plugins by "name@marketplace" (in the
 // settings the chat starts with). getConfig().chatOff = { mcp: [], skills: [], plugins: [] }
@@ -640,10 +646,17 @@ export class ChatManager {
       this.status(s);
       if (!quiet || m.is_error) this.notice(s, m.is_error ? 'error' : 'done');
       s.quiet = false;
-      if (!m.is_error && getConfig().chatAutoCompact !== false && (s.context || 0) >= AUTO_COMPACT_AT && !s.autoCompacted) {
+      // a message held back while the chat compacted (cache cold): it goes now
+      if (s.afterCompact) {
+        const { text, files } = s.afterCompact;
+        s.afterCompact = null;
+        setTimeout(() => { if (s.running && !this.sendTo(s, text, files, { noCompact: true })) this.push(s, { type: 'note', text: 'Your message could not be sent after compacting: send it again.' }); }, 300);
+        return;
+      }
+      if (!m.is_error && getConfig().chatAutoCompact !== false && (s.context || 0) >= AUTO_COMPACT_WARM && !s.autoCompacted) {
         // once per reply: a compact that didn't make it shorter isn't tried again until the next reply
         s.autoCompacted = true;
-        setTimeout(() => { if (s.running && !s.busy && !s.compacting && this.sendTo(s, '/compact')) this.push(s, { type: 'note', text: `Compacting by itself: the chat was over ${Math.round(AUTO_COMPACT_AT / 1000)}k tokens (Auto compact, under the message box).` }); }, 1500);
+        setTimeout(() => { if (s.running && !s.busy && !s.compacting && this.sendTo(s, '/compact')) this.push(s, { type: 'note', text: `Compacting by itself: the chat was over ${Math.round(AUTO_COMPACT_WARM / 1000)}k tokens (Auto compact, under the message box).` }); }, 1500);
       } else s.autoCompacted = false;
       return;
     }
@@ -771,11 +784,19 @@ export class ChatManager {
   }
 
   // send to one chat, shown or not
-  sendTo(s, text, files = []) {
+  sendTo(s, text, files = [], { noCompact = false } = {}) {
     if (!s?.running) return false;
     // one turn at a time: the CLI would queue a prompt sent mid-turn and run it right after a Stop
-    if (s.busy || s.compacting) return false;
+    if (s.busy || s.compacting || s.afterCompact) return false;
     if (s.agent === 'codex') return this.codexTurn(s, text, files);
+    // Auto compact, cache cold: a chat of 150k or more is compacted first (it would be sent again at full price
+    // anyway), then this message goes (on the compact's result)
+    if (!noCompact && !/^\s*\//.test(String(text || '')) && getConfig().chatAutoCompact !== false && (s.context || 0) >= AUTO_COMPACT_COLD && cacheCold(s)) {
+      if (!this.sendTo(s, '/compact', [], { noCompact: true })) return false;
+      s.afterCompact = { text, files };
+      this.push(s, { type: 'note', text: `Compacting first: the cache has run out and the chat is over ${Math.round(AUTO_COMPACT_COLD / 1000)}k tokens. Your message goes right after.` });
+      return true;
+    }
     const content = [];
     const saved = [];
     for (const f of files || []) {

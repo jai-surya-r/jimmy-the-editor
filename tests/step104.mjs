@@ -31,7 +31,7 @@ const shot = async (page, name) => { try { const { data } = await page.send('Pag
 // put back afterwards (a first test applies its tier's settings)
 const APPCFG = path.join(WORK, 'app-data', 'config.json');
 const appCfg = fs.existsSync(APPCFG) ? fs.readFileSync(APPCFG) : null;
-const srv = await startServer({ env: { JIMMY_DEBUG_PORT: String(DEBUG_PORT), FAKE_CLAUDE_LOG: LOG, FAKE_CLAUDE_TOOLS: '1', JIMMY_NO_MACHINE_TEST: '', [pathKey]: `${BIN}${path.delimiter}${process.env[pathKey]}` }, visible: true });
+const srv = await startServer({ env: { JIMMY_DEBUG_PORT: String(DEBUG_PORT), FAKE_CLAUDE_LOG: LOG, FAKE_CLAUDE_TOOLS: '1', JIMMY_TEST_CACHE_TTL: '4000', JIMMY_NO_MACHINE_TEST: '', [pathKey]: `${BIN}${path.delimiter}${process.env[pathKey]}` }, visible: true });
 let page;
 try {
   const { id: gid } = await openGolden();
@@ -154,21 +154,46 @@ try {
   for (const [kind, name] of [['mcp', 'claude.ai Drive'], ['skills', 'captions'], ['plugins', 'reel-kit@local']]) await api('POST', '/api/chat/tools', { kind, name, on: true });
   ok(!!(await until(() => controls().find((r) => r.subtype === 'mcp_toggle' && r.serverName === 'claude.ai Drive' && r.enabled === true))), 'back on: mcp_toggle enabled');
 
-  // Auto compact: a reply that takes the chat over 150k is followed by a compact
+  // Auto compact. Cache warm: from 500k, right after the reply. Cache cold (JIMMY_TEST_CACHE_TTL: 4 s here): from
+  // 150k, before the next message, which then goes.
   const asked = () => controls().filter((r) => r.subtype === 'compact-asked').length;
-  await until(async () => !(await api('GET', `/api/p/${id}/chat`)).busy);
+  const idle = () => until(async () => { const c = await api('GET', `/api/p/${id}/chat`); return !c.busy && !c.compacting; });
+  const panel = () => page.call(() => document.querySelector('.panel.claude')?.textContent || '');
+  await idle();
   await api('POST', `/api/p/${id}/chat/send`, { text: 'a big one' });
-  ok(await until(() => asked() === 1, 8000), 'over 150k: the chat compacts by itself');
-  ok(await until(() => page.call(() => /Compacting by itself/.test(document.querySelector('.panel.claude')?.textContent || ''))), 'the chat says why');
+  await idle();
+  await sleep(2500);
+  ok(asked() === 0, 'warm and 160k: no compact (under 500k)');
+  await api('POST', `/api/p/${id}/chat/send`, { text: 'a huge one' });
+  ok(await until(() => asked() === 1, 8000), 'warm and over 500k: the chat compacts by itself after the reply');
+  ok(await until(async () => /Compacting by itself/.test(await panel())), 'the chat says why');
   ok(await until(async () => (await api('GET', `/api/p/${id}/chat`)).context === 9000), 'and is short again');
-  // off: no compact, and the Compact button shows (cache warm) from 150k
+  await idle();
+  await api('POST', `/api/p/${id}/chat/send`, { text: 'a big one' });
+  await idle();
+  await sleep(4500); // the cache runs out
+  const hellos = (await panel()).split('Hello.').length;
+  const sent = await api('POST', `/api/p/${id}/chat/send`, { text: 'are you there' });
+  ok(sent !== null, 'cold and 160k: the message is taken');
+  ok(await until(() => asked() === 2, 8000), '…the chat compacts first');
+  ok(await until(async () => /Compacting first/.test(await panel())), '…and says so');
+  ok(await until(async () => (await panel()).split('Hello.').length > hellos, 8000), '…then the message goes and Claude answers');
+  ok(/are you there/.test(await panel()), '…the message is in the chat');
+  // off: no compact either way, and the Compact button shows from 150k
+  await idle();
   await page.call(() => [...document.querySelectorAll('.cc-foot-side .cc-mcp-switch')].find((b) => /Auto compact/.test(b.textContent)).click());
   ok(await until(async () => (await api('GET', '/api/state')).chatAutoCompact === false), 'Auto compact off is saved');
-  await api('POST', `/api/p/${id}/chat/send`, { text: 'another big one' });
-  await sleep(3500);
-  ok(asked() === 1, 'off: no compact by itself');
-  const compactBtn = await until(() => page.call(() => { const w = document.querySelector('.cc-cache.is-warm'); const b = [...document.querySelectorAll('.cc-context button')].find((x) => x.textContent === 'Compact'); return w && b ? b.textContent : null; }));
-  ok(!!compactBtn, 'cache warm and over 150k: a Compact button');
+  await api('POST', `/api/p/${id}/chat/send`, { text: 'another huge one' });
+  await idle();
+  await sleep(4500);
+  await api('POST', `/api/p/${id}/chat/send`, { text: 'still there' });
+  await sleep(2000);
+  ok(asked() === 2, 'off: no compact by itself, warm or cold');
+  await idle();
+  await api('POST', `/api/p/${id}/chat/send`, { text: 'a big one' }); // (the stand-in's plain answer made it short)
+  await idle();
+  const compactBtn = await until(() => page.call(() => { const w = document.querySelector('.cc-cache'); const b = [...document.querySelectorAll('.cc-context button')].find((x) => x.textContent === 'Compact'); return w && b ? b.textContent : null; }));
+  ok(!!compactBtn, 'over 150k: a Compact button');
   await shot(page, 'compact-warm');
   await page.call(() => [...document.querySelectorAll('.cc-foot-side .cc-mcp-switch')].find((b) => /Auto compact/.test(b.textContent)).click());
   await api('POST', `/api/p/${id}/chat/stop`);

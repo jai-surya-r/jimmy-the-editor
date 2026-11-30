@@ -28,7 +28,7 @@ const result = () => out({ type: 'result', subtype: 'success', is_error: false, 
 
 // FAKE_CLAUDE_TOOLS: MCP servers, skills and plugins to list and switch (mcp_status, mcp_toggle, reload_skills,
 // reload_plugins), with the settings file it was started with (--settings) logged and applied; "big" makes the chat
-// 160k tokens long and /compact compacts it.
+// 160k tokens long ("huge" 520k) and /compact compacts it.
 const TOOLS = !!process.env.FAKE_CLAUDE_TOOLS;
 let settings = {};
 { const k = process.argv.indexOf('--settings'); if (k > 0) { try { settings = JSON.parse(fs.readFileSync(process.argv[k + 1], 'utf8')); } catch { /* inline or missing */ } } }
@@ -83,9 +83,9 @@ process.stdin.on('data', (d) => {
       }, 300);
       continue;
     }
-    if (TOOLS && /\bbig\b/.test(text)) {
-      size = 160000;
-      out({ type: 'assistant', message: { id: `msg_big_${Date.now()}`, role: 'assistant', model: 'fake', content: [{ type: 'text', text: 'A long answer.' }], usage: { input_tokens: 10, cache_read_input_tokens: 159990, output_tokens: 5 } }, parent_tool_use_id: null, session_id: session });
+    if (TOOLS && /\b(big|huge)\b/.test(text)) {
+      size = /\bhuge\b/.test(text) ? 520000 : 160000;
+      out({ type: 'assistant', message: { id: `msg_big_${Date.now()}`, role: 'assistant', model: 'fake', content: [{ type: 'text', text: 'A long answer.' }], usage: { input_tokens: 10, cache_read_input_tokens: size - 10, output_tokens: 5 } }, parent_tool_use_id: null, session_id: session });
       result();
       continue;
     }
