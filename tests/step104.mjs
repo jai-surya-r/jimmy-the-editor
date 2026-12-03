@@ -31,6 +31,8 @@ const shot = async (page, name) => { try { const { data } = await page.send('Pag
 // put back afterwards (a first test applies its tier's settings)
 const APPCFG = path.join(WORK, 'app-data', 'config.json');
 const appCfg = fs.existsSync(APPCFG) ? fs.readFileSync(APPCFG) : null;
+// 0.1.5's one list for every account: set aside at start, not applied (the lists are per account now)
+{ let c = {}; try { c = JSON.parse(appCfg || '{}'); } catch { /* new */ } delete c.chatOffBy; delete c.chatOffRestored; fs.mkdirSync(path.dirname(APPCFG), { recursive: true }); fs.writeFileSync(APPCFG, JSON.stringify({ ...c, chatOff: { mcp: ['local-files'], skills: ['pacing'], plugins: [] } })); }
 const srv = await startServer({ env: { JIMMY_DEBUG_PORT: String(DEBUG_PORT), FAKE_CLAUDE_LOG: LOG, FAKE_CLAUDE_TOOLS: '1', JIMMY_TEST_CACHE_TTL: '4000', JIMMY_NO_MACHINE_TEST: '', [pathKey]: `${BIN}${path.delimiter}${process.env[pathKey]}` }, visible: true });
 let page;
 try {
@@ -151,8 +153,27 @@ try {
   const cfg = await api('GET', '/api/state');
   ok(!!cfg, 'state still answers');
   // turn them back on (for the next run of this data folder)
-  for (const [kind, name] of [['mcp', 'claude.ai Drive'], ['skills', 'captions'], ['plugins', 'reel-kit@local']]) await api('POST', '/api/chat/tools', { kind, name, on: true });
+  for (const [kind, name] of [['mcp', 'claude.ai Drive'], ['skills', 'captions'], ['plugins', 'reel-kit@local']]) await api('POST', `/api/p/${id}/chat/tools`, { kind, name, on: true });
   ok(!!(await until(() => controls().find((r) => r.subtype === 'mcp_toggle' && r.serverName === 'claude.ai Drive' && r.enabled === true))), 'back on: mcp_toggle enabled');
+  ok(!controls().some((r) => r.subtype === 'mcp_toggle' && r.serverName === 'local-files' && r.enabled === false) && (await api('GET', `/api/p/${id}/chat/tools`)).skills.find((x) => x.name === 'pacing')?.on === true,
+    "0.1.5's one list for every account is not applied any more");
+
+  // Each Claude account has its own choices: off on one account, still on for the other
+  await api('POST', `/api/p/${id}/chat/tools`, { kind: 'skills', name: 'pacing', on: false });
+  const acctB = path.join(WORK, '.claude-testb');
+  fs.mkdirSync(acctB, { recursive: true });
+  const switchTo = async (dir) => {
+    const n = controls().filter((r) => r.subtype === 'started-with').length;
+    await api('POST', `/api/p/${id}/account`, { configDir: dir });
+    await api('POST', `/api/p/${id}/chat/start`, { mode: 'resume', sessionId: sid });
+    return until(() => controls().filter((r) => r.subtype === 'started-with').length > n && controls().filter((r) => r.subtype === 'started-with').pop());
+  };
+  const onB = await switchTo(acctB);
+  ok(onB && !onB.skillOverrides?.pacing, `another account: its chat starts without the first account's choices (${JSON.stringify(onB)})`);
+  ok((await api('GET', `/api/p/${id}/chat/tools`)).skills.find((x) => x.name === 'pacing')?.on === true, '…and its list shows the skill on');
+  const onA = await switchTo(null);
+  ok(onA?.skillOverrides?.pacing === 'off', `back on the first account: the skill is off again (${JSON.stringify(onA)})`);
+  await api('POST', `/api/p/${id}/chat/tools`, { kind: 'skills', name: 'pacing', on: true });
 
   // Auto compact. Cache warm: from 500k, right after the reply. Cache cold (JIMMY_TEST_CACHE_TTL: 4 s here): from
   // 150k, before the next message, which then goes.

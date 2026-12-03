@@ -3,18 +3,22 @@
 // to check size (bin/check-image.mjs), and the folder holding the shrunk copies is readable without asking.
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { APP_DIR, DATA_DIR } from './util.js';
 import { FFMPEG } from './ffmpeg.js';
 import { checksDir } from './cachedir.js';
 
-const FILE = path.join(DATA_DIR, 'claude-session-settings.json');
-let written = null; // what the file was written with
+const FILE_DEFAULT = path.join(DATA_DIR, 'claude-session-settings.json');
+const written = new Map(); // what each file was written with
 
-// extra: settings from the chat's tool choices (chats.js chatOffSettings: skillOverrides, enabledPlugins)
+// extra: settings from the chat's tool choices for its account (chats.js chatOffSettings: skillOverrides,
+// enabledPlugins). Without extra the usual file; with, one file per content (claude reads it after it starts, so
+// one shared file rewritten for another account's chat could be read with the wrong choices).
 export function sessionSettingsFile(extra = {}) {
   const checks = checksDir();
   const key = JSON.stringify([checks, extra]);
-  if (written === key) return FILE;
+  const FILE = Object.keys(extra).length ? path.join(DATA_DIR, 'chat-settings', `${createHash('sha1').update(key).digest('hex').slice(0, 12)}.json`) : FILE_DEFAULT;
+  if (written.get(FILE) === key && fs.existsSync(FILE)) return FILE;
   const q = (s) => `"${s}"`;
   const settings = {
     ...extra,
@@ -24,8 +28,8 @@ export function sessionSettingsFile(extra = {}) {
         command: [process.execPath, path.join(APP_DIR, 'bin', 'check-image.mjs'), FFMPEG || 'ffmpeg', checks].map(q).join(' ') }] }],
     },
   };
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(path.dirname(FILE), { recursive: true });
   fs.writeFileSync(FILE, JSON.stringify(settings, null, 2));
-  written = key;
+  written.set(FILE, key);
   return FILE;
 }

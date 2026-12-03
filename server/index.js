@@ -12,7 +12,7 @@ import { MediaService } from './media.js';
 import { TerminalManager, listClaudeProfiles } from './terminals.js';
 import { projectChats, renameChat, moveChatName, adoptChats } from './chathistory.js';
 import { codexSessions } from './codex.js';
-import { ChatManager } from './chats.js';
+import { ChatManager, migrateChatOff } from './chats.js';
 import { chatLinks, freshSequences, linkedSequence, setChatLink, moveChatLink, healChatLinks } from './chatlinks.js';
 import { RenderManager } from './render.js';
 import { PrerenderManager } from './prerender.js';
@@ -77,6 +77,8 @@ const media = new MediaService({
 });
 const projects = new ProjectManager({ media, emit: emitProject });
 const terminals = new TerminalManager({ port: PORT, emit: emitProject });
+// the chat tools list was one list for every account in 0.1.5: kept aside, choices are per account now (chats.js)
+migrateChatOff().catch((err) => console.warn('[chats]', err.message));
 const chats = new ChatManager({
   port: PORT, emit: emitProject, accountOf: (id) => accountFor(id), agentOf: (id) => agentFor(id),
   // (a chat started for a sequence has no id until its first reply: linkSeq names that sequence till then)
@@ -1083,9 +1085,9 @@ route('POST', '/api/p/:id/chat/start', async (req, { id }) => {
 });
 // the chat footer's tools list: MCP servers, skills and plugins, each on or off for every chat (chats.js)
 route('GET', '/api/p/:id/chat/tools', async (_req, { id }) => chats.tools(id));
-route('POST', '/api/chat/tools', async (req) => {
+route('POST', '/api/p/:id/chat/tools', async (req, { id }) => {
   const body = await readJsonBody(req);
-  return chats.setTool(body.kind, body.name, body.on !== false);
+  return chats.setTool(id, body.kind, body.name, body.on !== false);
 });
 route('POST', '/api/p/:id/chat/stop', async (_req, { id }) => { chats.kill(id); return { ok: true }; });
 route('POST', '/api/p/:id/chat/send', async (req, { id }) => {

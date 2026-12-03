@@ -34,16 +34,27 @@ export const AUTO_COMPACT_WARM = 500000;
 export const AUTO_COMPACT_COLD = 150000;
 // (JIMMY_TEST_CACHE_TTL: tests, a cache that runs out in that many ms)
 const cacheCold = (s) => !!s.lastCallAt && Date.now() > s.lastCallAt + (Number(process.env.JIMMY_TEST_CACHE_TTL) || s.cacheTtl || 3600e3);
-// What the person turned off for every chat (the chat footer's tools list): MCP servers by name (applied with
-// Claude Code's own mcp_toggle once the chat runs), skills by name and plugins by "name@marketplace" (in the
-// settings the chat starts with). getConfig().chatOff = { mcp: [], skills: [], plugins: [] }
-export const chatOff = () => {
-  const o = getConfig().chatOff || {};
+// What the person turned off in the chat footer's tools list, per Claude account (each has its own connectors,
+// skills and plugins): MCP servers by name (applied with Claude Code's own mcp_toggle once the chat runs), skills
+// by name and plugins by "name@marketplace" (in the settings the chat starts with).
+//   getConfig().chatOffBy = { [account key]: { mcp: [], skills: [], plugins: [] } }
+// 0.1.5 kept one list for every account (getConfig().chatOff), so turning something off on one account hid it on
+// the others too. That list is kept as chatOffLegacy and no longer applied; MCP servers it had switched off in
+// Claude Code's own per-project settings are switched back on once per account and project folder (applyMcpOff).
+// (no account given: the default one, or the one the editor was started with; the same account however it is named)
+const offKey = (configDir) => accountKey(configDir || process.env.CLAUDE_CONFIG_DIR);
+const offList = (o = {}) => {
   const list = (x) => (Array.isArray(x) ? x.filter((v) => typeof v === 'string') : []);
   return { mcp: list(o.mcp), skills: list(o.skills), plugins: list(o.plugins) };
 };
-const chatOffSettings = () => {
-  const o = chatOff();
+export const chatOff = (configDir) => offList((getConfig().chatOffBy || {})[offKey(configDir)]);
+export async function migrateChatOff() {
+  const cfg = getConfig();
+  if (!cfg.chatOff) return;
+  await updateConfig({ chatOffLegacy: cfg.chatOff, chatOff: null });
+}
+const chatOffSettings = (configDir) => {
+  const o = chatOff(configDir);
   return {
     ...(o.skills.length ? { skillOverrides: Object.fromEntries(o.skills.map((n) => [n, 'off'])) } : {}),
     ...(o.plugins.length ? { enabledPlugins: Object.fromEntries(o.plugins.map((n) => [n, false])) } : {}),
@@ -167,10 +178,10 @@ export class ChatManager {
     const cur = this.sessions.get(projectId);
     // restart: the same chat in a new process (settings it starts with changed: skills, plugins, connectors), when idle
     if (restart && cur?.running && !cur.busy && !cur.compacting && cur.sessionId === want && cur.agent !== 'codex') { this.sessions.delete(projectId); this.stop(cur); return this.start(projectId, cwd, { mode, sessionId, model, effort, permissionMode, configDir, kit, agent }); }
-    if (cur && want && cur.sessionId === want && cur.running && (!configDir || cur.configDir === configDir)) return this.info(projectId);
+    if (cur && want && cur.sessionId === want && cur.running && offKey(cur.configDir) === offKey(configDir)) return this.info(projectId);
     this.park(projectId);
     // a chat still live in the background comes back as it is (one busy on another account too; an idle one reopens)
-    if (live && (!configDir || live.configDir === configDir || live.busy)) return this.show(live);
+    if (live && (offKey(live.configDir) === offKey(configDir) || live.busy)) return this.show(live);
     if (live) this.stop(live);
     if (agent === 'codex') return this.startCodex(projectId, cwd, { mode, model, effort, permissionMode });
     // continue the newest chat, or a picked one, from whichever account it was made with
@@ -218,7 +229,7 @@ export class ChatManager {
     // the editor's own CLI never needs a permission prompt
     args.push('--allowedTools', 'Bash(vedit:*)', 'Bash(vedit *)');
     if (kit) args.push('--plugin-dir', kit.pluginDir, '--append-system-prompt-file', kit.promptFile);
-    args.push('--settings', sessionSettingsFile(chatOffSettings()));
+    args.push('--settings', sessionSettingsFile(chatOffSettings(configDir)));
 
     const binDir = path.join(APP_DIR, 'bin');
     // lets vedit ask which chat it runs in (and so which sequence it works on)
@@ -338,10 +349,21 @@ export class ChatManager {
   // Servers on the "off" list that this chat still has switched on (a connector listed late, a new chat): off.
   // (Claude Code keeps the choice for the project folder, as /mcp disable in a terminal does.) true: some changed.
   async applyMcpOff(s) {
-    const off = new Set(chatOff().mcp);
+    const off = new Set(chatOff(s.configDir).mcp);
     const turn = (s.mcp || []).filter((x) => off.has(x.name) && x.status !== 'disabled');
     for (const x of turn) await this.ask(s, { subtype: 'mcp_toggle', serverName: x.name, enabled: false }, 5000);
-    return turn.length > 0;
+    // the one list 0.1.5 applied to every account: what it switched off here (and isn't off for this account now)
+    // goes back on, once per account and project folder
+    const legacy = getConfig().chatOffLegacy?.mcp;
+    let back = [];
+    const done = getConfig().chatOffRestored || {};
+    const key = `${offKey(s.configDir)}|${path.resolve(s.cwd).toLowerCase()}`;
+    if (Array.isArray(legacy) && legacy.length && s.mcp?.length && !done[key]) {
+      back = s.mcp.filter((x) => legacy.includes(x.name) && !off.has(x.name) && x.status === 'disabled');
+      for (const x of back) await this.ask(s, { subtype: 'mcp_toggle', serverName: x.name, enabled: true }, 5000);
+      await updateConfig({ chatOffRestored: { ...done, [key]: true } });
+    }
+    return turn.length + back.length > 0;
   }
 
   // Every running Claude chat (shown or in the background)
@@ -354,8 +376,9 @@ export class ChatManager {
   // aren't listed by Claude Code any more, so the off list adds them.
   async tools(projectId) {
     const s = this.sessions.get(projectId);
-    const off = chatOff();
     const live = s?.running && s.agent !== 'codex' && s.proc ? s : null;
+    // the choices of the account the chat runs on (no chat: the project's account)
+    const off = chatOff(live ? live.configDir : this.accountOf(projectId));
     if (live && !live.busy && !live.compacting) {
       const sk = await this.ask(live, { subtype: 'reload_skills' }, 8000);
       if (sk?.subtype === 'success') live.skillList = (sk.response?.skills || []).map((x) => ({ name: x.name, description: String(x.description || '').slice(0, 240) }));
@@ -370,18 +393,23 @@ export class ChatManager {
     };
     const mcp = (live?.mcp || []).map((x) => ({ ...x, on: x.status !== 'disabled' }));
     for (const n of off.mcp) if (!mcp.some((x) => x.name === n)) mcp.push({ name: n, status: 'disabled', tools: null, on: false });
-    return { running: !!live, busy: !!live?.busy, mcp, skills: merge(live?.skillList, off.skills, 'name'), plugins: merge(live?.pluginList, off.plugins, 'source') };
+    return { running: !!live, busy: !!live?.busy, account: live ? live.configDir : this.accountOf(projectId), mcp, skills: merge(live?.skillList, off.skills, 'name'), plugins: merge(live?.pluginList, off.plugins, 'source') };
   }
-  // Turn one on or off for every chat. MCP servers change at once in every running chat; skills and plugins from
-  // a chat's next start (the editor restarts the chat on screen when it is idle). Returns whether a restart is needed.
-  async setTool(kind, name, on) {
-    const off = chatOff();
+  // Turn one on or off for every chat on the account this project's chat uses. MCP servers change at once in every
+  // running chat on that account; skills and plugins from a chat's next start (the editor restarts the chat on
+  // screen when it is idle). Returns whether a restart is needed.
+  async setTool(projectId, kind, name, on) {
+    const s0 = this.sessions.get(projectId);
+    const configDir = s0?.running && s0.agent !== 'codex' && s0.proc ? s0.configDir : this.accountOf(projectId);
+    const key = offKey(configDir);
+    const off = chatOff(configDir);
     if (!['mcp', 'skills', 'plugins'].includes(kind) || typeof name !== 'string' || !name) throw new Error('bad tool');
     const set = new Set(off[kind]);
     if (on) set.delete(name); else set.add(name);
-    await updateConfig({ chatOff: { ...off, [kind]: [...set] } });
+    await updateConfig({ chatOffBy: { ...(getConfig().chatOffBy || {}), [key]: { ...off, [kind]: [...set] } } });
     if (kind !== 'mcp') return { restart: true };
     for (const s of this.allRunning()) {
+      if (offKey(s.configDir) !== key) continue;
       if (!(s.mcp || []).some((x) => x.name === name)) continue;
       await this.ask(s, { subtype: 'mcp_toggle', serverName: name, enabled: !!on }, 8000);
       await this.refreshMcp(s);

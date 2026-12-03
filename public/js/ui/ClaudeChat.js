@@ -418,8 +418,9 @@ function AutoCompactSwitch({ info }) {
 }
 
 // The tools list: every MCP server (claude.ai connectors and Claude Code's own), skill and plugin, each on or off
-// for every chat. MCP servers change at once; skills and plugins when the chat starts again (an idle chat on screen
+// for every chat on this Claude account (each account has its own list). MCP servers change at once; skills and plugins when the chat starts again (an idle chat on screen
 // restarts on the same conversation when the list closes).
+const acctName = (dir) => { const m = /[\\/]\.claude(?:[-_.](.+))?$/.exec(String(dir || '')); return m ? (m[1] ? `the ${m[1]} account` : 'the default account') : 'this account'; };
 function ToolsDialog({ close, pid, info, running, busy }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState(null);
@@ -430,7 +431,7 @@ function ToolsDialog({ close, pid, info, running, busy }) {
   const flip = async (kind, name, on) => {
     setData((d) => ({ ...d, [kind]: d[kind].map((x) => ((kind === 'plugins' ? x.source : x.name) === name ? { ...x, on } : x)) }));
     try {
-      const r = await post('/api/chat/tools', { kind, name, on });
+      const r = await post(`/api/p/${pid}/chat/tools`, { kind, name, on });
       if (r.restart) setChanged(true);
       if (kind === 'mcp') load();
     } catch (e) { notify(e.message, 'error'); load(); }
@@ -452,7 +453,7 @@ function ToolsDialog({ close, pid, info, running, busy }) {
     ${!items.length ? html`<div class="muted cc-tools-hint">None.</div>` : null}
   </div>`;
   return html`<${Modal} title="Chat tools" onClose=${done} width=${520} class="cc-tools"
-    footer=${html`<span class="muted" style=${{ marginRight: 'auto' }}>For every chat in Jimmy</span><button class="btn btn-primary" onClick=${done}>Done</button>`}>
+    footer=${html`<span class="muted" style=${{ marginRight: 'auto' }}>For every chat on ${acctName(data?.account)}</span><button class="btn btn-primary" onClick=${done}>Done</button>`}>
     ${err ? html`<div class="error-box">${err}</div>` : !data ? html`<div class="muted"><span class="spinner spinner-xs"></span> Asking Claude what it has…</div>` : html`
       ${!data.running ? html`<div class="muted cc-tools-hint">Start the chat to see everything it has; what you turned off is listed.</div>` : null}
       <input class="text-input" placeholder="Filter" value=${q} onInput=${(e) => setQ(e.target.value)} />
