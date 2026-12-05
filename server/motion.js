@@ -31,6 +31,8 @@ const STARTER_FILE = path.join(APP_DIR, 'public', 'motion', 'starter.html');
 export const MOTION_CDNS = ['https://cdnjs.cloudflare.com', 'https://cdn.jsdelivr.net', 'https://unpkg.com', 'https://fonts.googleapis.com', 'https://fonts.gstatic.com', 'https://esm.sh'];
 const ASSET_EXT = /\.(html?|css|m?js|json|svg|png|jpe?g|webp|gif|avif|woff2?|ttf|otf|mp4|webm|mov|mp3|wav|m4a|ogg|glsl|txt|csv)$/i;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+// a job that doesn't start: paused by the editor (held), or changed during a batch of review comments (deferred)
+const waits = (j) => j.held || j.deferred;
 // a folder's listing is reused this long when no watcher reports a change in it
 const LISTING_MS = 5000;
 
@@ -358,16 +360,19 @@ export class MotionService {
     // the budget changed (the machine is under pressure, or calm again): pages re-check what they may use
     budget.onChange(() => { for (const j of this.running) j.wake?.(); this.pump(); });
     // an export on the CPU and a graphic take turns: whoever asked first goes first
-    budget.motionWaitingSince = () => this.queue.find((j) => !j.held)?.since ?? null;
+    budget.motionWaitingSince = () => this.queue.find((j) => !waits(j))?.since ?? null;
     budget.onWork(() => this.pump());
     // what graphics wait with, for the scheduler: as many pages as the machine has room for while one renders
     budget.demand.motion = () => {
-      const head = this.queue.find((j) => !j.held);
+      const head = this.queue.find((j) => !waits(j));
       const active = [...this.running].filter((j) => !j.paused);
       if (!head && !active.length) return null;
       return { want: Math.max(1, Math.floor((budget.capacity() * 4) / 3)), waitingSince: head?.since ?? null, rush: [head, ...active].some((j) => j?.rush) };
     };
     this.jobs = new Map(); // `${projectId}:${mediaId}` -> job (queued or running)
+    // projects whose Claude is fixing a batch of review comments (chats.js fixing): a graphic changed now waits
+    // (job.deferred) until the batch is done, then renders while Claude works on the next one
+    this.deferring = new Set();
     this.timers = new Map();
     this.watchers = new Map();
     this.listings = new Map(); // folder -> { at, gen, files, byExt } (signature's walk, shared by every composition in it)
@@ -409,11 +414,11 @@ export class MotionService {
     };
     // nothing renders because an export on the CPU has its turn: the next one says so
     const since = budget.exportWaitingSince();
-    const head = this.queue.find((j) => !j.held);
+    const head = this.queue.find((j) => !waits(j));
     const afterExport = budget.motionMayStart() === null && head && !head.rush && ![...this.running].some((j) => !j.paused) && (budget.cpuExportBusy() || (since != null && since < head.since));
     return [
       ...[...this.running].filter((j) => !j.paused).map((j) => row(j, 'rendering')),
-      ...this.queue.map((j) => ({ ...row(j, j.held ? 'held' : j.paused ? 'paused' : 'queued'), ...(afterExport && j === head ? { afterExport: true } : {}) })),
+      ...this.queue.map((j) => ({ ...row(j, j.held ? 'held' : j.deferred ? 'deferred' : j.paused ? 'paused' : 'queued'), ...(afterExport && j === head ? { afterExport: true } : {}) })),
     ];
   }
   // tell the editors (progress alone at most every 700 ms)
@@ -437,6 +442,7 @@ export class MotionService {
     if (!job || (this.running.has(job) && !job.paused)) return !!job;
     job.rush = true;
     job.held = false;
+    if (job.deferred) { job.deferred = false; this.setStatus(job.handle, job.mediaId, { deferred: false }); }
     this.queue = [job, ...this.queue.filter((j) => j !== job)];
     this.stackChanged();
     this.pump();
@@ -585,11 +591,12 @@ export class MotionService {
   // at: place in the stack (a render redone after an edit keeps the place of the one it replaces)
   enqueue(handle, item, d, sig, file, { at = -1, rush = false, held = false, since = Date.now() } = {}) {
     let resolveDone;
-    const job = { key: `${handle.id}:${item.id}`, handle, mediaId: item.id, sig, file, d, canceled: false, rush: !!rush, held: !!held, since, done: new Promise((r) => { resolveDone = r; }) };
+    const deferred = this.deferring.has(handle.id) && !rush;
+    const job = { key: `${handle.id}:${item.id}`, handle, mediaId: item.id, sig, file, d, canceled: false, rush: !!rush, held: !!held, deferred, since, done: new Promise((r) => { resolveDone = r; }) };
     job.resolveDone = resolveDone;
     this.jobs.set(job.key, job);
     if (at >= 0) this.queue.splice(Math.min(at, this.queue.length), 0, job); else this.queue.push(job);
-    this.setStatus(handle, item.id, { state: 'queued', progress: 0, error: null, sig, paused: !!held, held: !!held });
+    this.setStatus(handle, item.id, { state: 'queued', progress: 0, error: null, sig, paused: !!held, held: !!held, deferred });
     this.pump();
     return job;
   }
@@ -641,6 +648,26 @@ export class MotionService {
     return true;
   }
 
+  // A batch of review comments started (on) or ended (off) in this project. Off: what it changed renders now.
+  setDeferring(projectId, on) {
+    if (on) { this.deferring.add(projectId); return; }
+    if (!this.deferring.delete(projectId)) return;
+    for (const j of this.jobs.values()) {
+      if (j.handle.id !== projectId || !j.deferred) continue;
+      j.deferred = false;
+      j.since = Date.now();
+      this.setStatus(j.handle, j.mediaId, { deferred: false });
+    }
+    this.pump();
+    budget.workChanged();
+  }
+  // Is this graphic's file older than its composition (a render waiting, running or failed)? Then a still of the
+  // timeline draws it from its HTML instead (render.js), so Claude sees its change before it is rendered.
+  outdated(handle, mediaId) {
+    const st = this.status(handle, mediaId);
+    return !!st && st.state !== 'ready';
+  }
+
   // Pause or resume the whole stack (waiting ones first, so nothing starts in between).
   holdAll(on) {
     const jobs = [...this.jobs.values()].filter((j) => !j.held !== !on);
@@ -652,7 +679,7 @@ export class MotionService {
   pump() {
     const active = () => [...this.running].filter((j) => !j.paused);
     for (;;) {
-      const at = this.queue.findIndex((j) => !j.held); // paused by hand: skipped until resumed
+      const at = this.queue.findIndex((j) => !waits(j)); // paused by hand, or waiting for Claude's batch: skipped
       const next = this.queue[at];
       if (!next) break;
       // while an urgent render runs, nothing else starts or resumes: it gets the machine to itself
@@ -705,6 +732,12 @@ export class MotionService {
   // Wait until the motion items a sequence uses are rendered (exports call this first).
   async settle(handle, mediaIds) {
     await this.checkNow(handle).catch(() => {});
+    // an export needs them now: they don't wait for a batch of review comments to end
+    for (const id of mediaIds) {
+      const j = this.jobs.get(`${handle.id}:${id}`);
+      if (j?.deferred) { j.deferred = false; this.setStatus(handle, id, { deferred: false }); }
+    }
+    this.pump();
     for (let waited = false; ; waited = true) {
       // a render that was superseded while we waited (the composition was edited) has a successor: wait for that too
       const waits = mediaIds.map((id) => this.jobs.get(`${handle.id}:${id}`)?.done).filter(Boolean);

@@ -43,6 +43,7 @@ export class PrerenderManager {
     this.status = new Map(); // projectId -> { [seqId]: { total, ready, waiting, approved, frames, chunks } }
     this.versions = new Map(); // projectId -> Map(versionId -> status), to notice approvals
     this.held = new Set(); // projects whose cache was just cleared: wait for the next edit
+    this.fixing = new Set(); // projects whose Claude is fixing a batch of review comments: planned again when it ends
     this.lastSweep = new Map();
     this.statusTimers = new Map();
     this.capTimer = setInterval(() => this.checkCap().catch(() => {}), SWEEP_EVERY_MS);
@@ -119,7 +120,16 @@ export class PrerenderManager {
       .sort((a, b) => (b.id === focus) - (a.id === focus));
   }
 
+  // A batch of review comments started or ended (index.js, from chats.js fixing)
+  setFixing(projectId, on) {
+    if (on) { this.fixing.add(projectId); return; }
+    if (this.fixing.delete(projectId)) this.schedule(projectId, 500);
+  }
+
   async run(projectId) {
+    // a half-done batch isn't planned: the chunks planned before it keep rendering, the batch's changes are
+    // planned when it ends (setFixing)
+    if (this.fixing.has(projectId)) return;
     if (this.busy.has(projectId)) { this.busy.set(projectId, true); return; }
     this.busy.set(projectId, false);
     try {

@@ -975,7 +975,7 @@ route('POST', '/api/p/:id/still', async (req, { id }) => {
   await job.done;
   const pj = renders.publicJob(job);
   if (pj.status !== 'done') return { status: 500, body: { error: pj.error || 'Render failed', job: pj } };
-  return { job: pj, path: job.output };
+  return { job: pj, path: job.output, live: job.live || [] };
 });
 // The frame the Viewer shows on pause, rendered the way an export renders it (public/js/ui/exactframe.js).
 route('POST', '/api/p/:id/exact-frame', async (req, { id }) => {
@@ -1104,6 +1104,7 @@ route('POST', '/api/p/:id/chat/send', async (req, { id }) => {
     const name = linkedSequence(h, body.sessionId)?.name;
     if (s.busy || s.compacting) throw httpError(409, `${name ? `The "${name}" chat` : 'That chat'} is still working: send this when it finishes.`);
     if (!chats.sendTo(s, body.text || '', body.files)) throw httpError(409, 'Nothing to send.');
+    if (body.batch) { chats.markBatch(s); syncFixing(id); }
     chats.emitLive(id);
     return { ok: true, sessionId: body.sessionId };
   }
@@ -1113,6 +1114,7 @@ route('POST', '/api/p/:id/chat/send', async (req, { id }) => {
     const s = chats.startBackgroundFor(id, h.dir, body.freshSequence, { model: body.model, effort: body.effort, permissionMode: body.permissionMode, configDir: accountFor(id), kit });
     if (s.busy || s.compacting) throw httpError(409, 'That chat is still working: send this when it finishes.');
     if (!chats.sendTo(s, body.text || '', body.files)) throw httpError(409, 'Nothing to send.');
+    if (body.batch) { chats.markBatch(s); syncFixing(id); }
     chats.emitLive(id);
     return { ok: true };
   }
@@ -1124,8 +1126,20 @@ route('POST', '/api/p/:id/chat/send', async (req, { id }) => {
   const cur = chats.info(id);
   if (cur.busy || cur.compacting) throw httpError(409, 'Claude is still working: wait for it to finish, or press Stop.');
   if (!chats.send(id, body.text || '', body.files)) throw httpError(409, 'Nothing to send.');
+  if (body.batch) { chats.markBatch(chats.sessions.get(id)); syncFixing(id); }
   return { ok: true };
 });
+// Review auto-fix batches (chats.js fixing): while one is being fixed, graphics it changes wait to render and
+// pre-rendering doesn't plan again; when it ends, they start (and run while Claude fixes the next batch).
+const fixingNow = new Set();
+function syncFixing(id) {
+  const on = chats.fixing(id);
+  if (on === fixingNow.has(id)) return;
+  if (on) fixingNow.add(id); else fixingNow.delete(id);
+  motion.setDeferring(id, on);
+  prerender.setFixing(id, on);
+}
+setInterval(() => { for (const id of new Set([...projects.handles.keys(), ...fixingNow])) syncFixing(id); }, 1000).unref?.();
 // the project's Claude chats from every account, newest first (picking one continues it with the project's account)
 route('GET', '/api/p/:id/chats', async (_req, { id }) => {
   const h = await needProject(id);

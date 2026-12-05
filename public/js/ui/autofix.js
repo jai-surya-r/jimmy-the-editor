@@ -2,8 +2,11 @@
 // batch never mixes sequences. It goes to the chat linked to that sequence (see chatlinks.js), which works in the
 // background, so several sequences' chats fix their comments side by side; a sequence without a chat uses the
 // chat shown in the panel (one batch at a time there). Once five are waiting and no new one has come in for ten
-// seconds, the five oldest are sent in one turn; Claude fixes them one at a time and resolves each with
-// `vedit reply --resolve`. Fewer than five wait for the editor's "Send to Claude" (sendNow, per sequence), which
+// seconds, the five oldest are sent in one turn. Claude plans the batch first, makes the fixes that don't move
+// anything, then the ones that change timing from the end of the timeline back, checks them all in one
+// `vedit frame` call and resolves each with `vedit reply --resolve`. Graphics changed during a batch render when
+// it ends, while Claude works on the next one (the server holds them: chats.js fixing); `vedit frame` draws
+// them from their HTML meanwhile. Fewer than five wait for the editor's "Send to Claude" (sendNow, per sequence), which
 // sends whatever is waiting. A comment still open when its turn ends is tagged "needs you" and isn't retried
 // until the editor re-runs it, replies to it or presses Send (when Claude never answered it). Between batches, a
 // Claude chat past 150k tokens of context is compacted first. Claude running in the terminal view pauses the
@@ -79,9 +82,12 @@ function prompt(list, reviews, seqName) {
   const name = seqName || vs.find((x) => x.id === list[0]?.version)?.sequenceName || 'the sequence';
   return `${list.length} review comment${list.length > 1 ? 's' : ''} on the live timeline of "${name}":\n${lines.join('\n')}\n\n`
     + `Run ${versions.map((v) => `\`vedit comments --open --version ${v}\``).join(' and ')} for their details, drawings and any reference images/links. `
-    + 'Work through them ONE AT A TIME, in this order: fix it in project.json, check it with `vedit frame <t>`, then immediately run `vedit reply <commentId> "what you changed" --resolve` (one short line) before the next. '
-    + 'If you can\'t fix one or need my input, run `vedit reply <commentId> "your question"` without --resolve and move on to the next. '
-    + 'If a fix changes timing (a graphic gets longer or shorter, clips move), Jimmy moves the other open comments with the timeline, stretching them across a clip that changed length; if you added or removed time at one point, check each remaining comment from this list and put any that now sit on the wrong moment back with `vedit move <commentId> <seconds>`. '
+    + 'Work in this order:\n'
+    + '1. PLAN: read all of them first and sort them: (a) fixes that move nothing in time (text, typos, colour, position, size, volume, a graphic\'s look or params); (b) fixes that change timing (cuts, trims, moving clips, a graphic or clip getting longer or shorter); (c) ones you can\'t fix or need my input on: for those run `vedit reply <commentId> "your question"` without --resolve now. Note any that touch the same clip or moment and do them together.\n'
+    + '2. Make all the (a) fixes, one after another, without checking each.\n'
+    + '3. Then the (b) fixes, starting with the LATEST moment in the timeline and working back to the earliest, so a fix never shifts a comment you haven\'t done yet. Jimmy moves open comments with the timeline (stretching them across a clip that changed length); if you added or removed time, put any that now sit on the wrong moment back with `vedit move <commentId> <seconds>`.\n'
+    + '4. CHECK once: run `vedit comments --open` for their current times, then ONE `vedit frame <t1> <t2> …` with every fixed comment\'s time, and look at each frame. A graphic you changed is drawn from its HTML there (it is not rendered until this batch is done, so don\'t run `vedit motion render`); to check its animation use `vedit motion frame <id> <seconds…>`. Redo and re-check only what looks wrong.\n'
+    + '5. Resolve the fixed ones in one command: `vedit reply <id1> "what you changed" --resolve && vedit reply <id2> "…" --resolve` (one short line each).\n'
     + `Fix only these comments, only in "${name}". This is the live timeline: do NOT render or export.`;
 }
 
@@ -98,7 +104,7 @@ export function startAutoFix(tab) {
   });
   const stamp = () => new Date().toISOString();
   // to a sequence's linked chat (in the background), or to the shown chat (sid null)
-  const send = (sid, text) => sendChatPrompt(tab.projectId, text, { sessionId: sid || undefined });
+  const send = (sid, text) => sendChatPrompt(tab.projectId, text, { sessionId: sid || undefined, batch: true });
   let shownBy = '';
   const tick = () => {
     if (!app.get().tabs.includes(tab.id)) { clearInterval(r.timer); r.timer = 0; return; }

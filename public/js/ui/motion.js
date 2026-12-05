@@ -176,7 +176,7 @@ export function MotionSection({ tab, clip, Section, Row }) {
     return undefined;
   });
   const state = st.state || 'queued';
-  const badge = state === 'rendering' ? `Rendering ${Math.round((st.progress || 0) * 100)}%` : state === 'queued' ? (st.held ? `Paused by you${st.progress ? ` at ${Math.round(st.progress * 100)}%` : ''}` : st.paused ? `Paused at ${Math.round((st.progress || 0) * 100)}%` : 'Waiting to render') : state === 'error' ? 'Render failed' : 'Rendered';
+  const badge = state === 'rendering' ? `Rendering ${Math.round((st.progress || 0) * 100)}%` : state === 'queued' ? (st.held ? `Paused by you${st.progress ? ` at ${Math.round(st.progress * 100)}%` : ''}` : st.paused ? `Paused at ${Math.round((st.progress || 0) * 100)}%` : st.deferred ? 'Renders when Claude finishes this batch' : 'Waiting to render') : state === 'error' ? 'Render failed' : 'Rendered';
   const logs = st.logs || [];
   return html`<${Section} title="Motion graphic" icon="sparkle" actions=${html`
     <button class="chip" title="Adjust every part of this graphic in the Motion tab" onClick=${() => { tab.engine.pause(); tab.ui.set({ mode: 'motion', motionMedia: media.id }); }}><${Icon} name="wand" size=${12} /> Motion tab</button>

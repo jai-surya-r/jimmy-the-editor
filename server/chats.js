@@ -366,6 +366,22 @@ export class ChatManager {
     return turn.length + back.length > 0;
   }
 
+  // Review auto-fix: a chat sent a batch of comments (autofix.js) is "fixing" until that turn ends (a compact
+  // first, when the cache was cold, counts as part of it). While a project has one, graphics changed in it wait
+  // to render (motion.js defer) and pre-rendering doesn't plan again (prerender.js), so nothing renders a
+  // half-done batch; what earlier batches changed keeps rendering.
+  markBatch(s) { if (s) s.fixBatch = true; }
+  fixing(projectId) {
+    const all = [this.sessions.get(projectId), ...(this.background.get(projectId) || [])].filter(Boolean);
+    let on = false;
+    for (const s of all) {
+      if (!s.fixBatch) continue;
+      if (s.running && (s.busy || s.compacting || s.afterCompact)) on = true;
+      else s.fixBatch = false;
+    }
+    return on;
+  }
+
   // Every running Claude chat (shown or in the background)
   allRunning() {
     return [...this.sessions.values(), ...[...this.background.values()].flatMap((x) => [...x])].filter((s) => s?.running && s.agent !== 'codex' && s.proc);

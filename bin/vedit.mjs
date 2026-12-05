@@ -275,6 +275,7 @@ const commands = {
       const r = await call('POST', `/api/p/${pid}/still`, { sequenceId: seq?.id, time: t, out, ...frameSize() });
       if (r.error) die(r.error);
       console.log(times.length > 1 ? `${f2(t)}s  ${r.path}` : r.path);
+      if (r.live?.length) console.log(`    (drawn from its HTML, not yet rendered: ${r.live.join(', ')})`);
     }
   },
 
@@ -492,6 +493,12 @@ const commands = {
       let said = '', saidAt = 0, started = null, moved = Date.now(), lastP = -1;
       while (r.status?.state === 'queued' || r.status?.state === 'rendering') {
         const st = r.status;
+        // changed while fixing a batch of review comments: it renders when the batch is done, not now
+        if (st.deferred) {
+          console.log(`${r.id}  waits to render until this batch of review comments is done (it renders while you work on the next one). Check it now with \`vedit motion frame ${r.id} <seconds…>\` or \`vedit frame <seconds…>\` (both draw it from its HTML).`);
+          show(r);
+          return r;
+        }
         const frames = Math.max(1, Math.round(r.spec.duration * r.spec.fps));
         let line;
         if (st.state === 'queued') {
