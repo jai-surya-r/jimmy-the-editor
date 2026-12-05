@@ -96,7 +96,7 @@ jobs:
       - name: Server tests (plain Node, Chrome render pages)
         run: >-
           node tests/run-suite.mjs "Server on macOS"
-          tests/mac-disk.mjs tests/scheduler.mjs tests/mac-scheduling.mjs tests/step107.mjs tests/chat-tasks.mjs tests/chat-paths.mjs tests/clip-names.mjs
+          tests/mac-disk.mjs tests/scheduler.mjs tests/mac-scheduling.mjs tests/step107.mjs tests/step108.mjs tests/chat-tasks.mjs tests/chat-paths.mjs tests/clip-names.mjs
           tests/xml-timecode.mjs tests/template-files.mjs tests/export-folder.mjs tests/audio-export.mjs
           tests/proxy-duplicate.mjs tests/project-close.mjs "npm run golden" tests/export-options.mjs
           tests/transcripts.mjs tests/check-image.mjs tests/motion-signature.mjs tests/nest-audio.mjs tests/nest-audio-export.mjs tests/comments-follow.mjs tests/graph-ease.mjs
@@ -110,7 +110,7 @@ jobs:
           tests/no-delete.mjs tests/chunk-stall.mjs tests/export-options.mjs tests/project-close.mjs
           tests/export-name.mjs tests/settings-save.mjs tests/bin-views.mjs tests/organise.mjs
           tests/gap-select.mjs tests/review-clear.mjs tests/snapshots.mjs tests/reframe.mjs tests/sync.mjs
-          tests/nest-adjust.mjs tests/chat-stop.mjs tests/chat-speed.mjs tests/claude-priority.mjs tests/step82.mjs tests/layout.mjs
+          tests/nest-adjust.mjs tests/chat-stop.mjs tests/chat-speed.mjs tests/claude-priority.mjs tests/step82.mjs tests/step108-review.mjs tests/layout.mjs
           tests/heavy-ui.mjs tests/labels-lightbox.mjs tests/welcome.mjs tests/limits-ae.mjs tests/step93.mjs tests/step97.mjs tests/step104.mjs
       - uses: actions/upload-artifact@v4
         if: always()

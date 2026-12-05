@@ -408,6 +408,15 @@ const commands = {
     console.log(`Resolved ${ids.join(', ')}`);
   },
 
+  // a batch of review comments: these are fixed and checked one by one, the final check and resolve are still to
+  // come; if the turn stops before then, the Review tab shows them as "fixed, not checked" rather than "needs you"
+  async fixed() {
+    const ids = pos;
+    if (!ids.length) die('usage: vedit fixed <commentId...>');
+    await updateReviews((r) => { for (const id of ids) { const c = r.comments.find((x) => x.id === id); if (!c) die(`no comment ${id}`); c.fixed = new Date().toISOString(); } });
+    console.log(`Marked fixed: ${ids.join(', ')} (resolve them after the final check)`);
+  },
+
   async move() {
     // vedit move <commentId> <seconds> [<end seconds>]  — put an open comment back on its moment after a retime
     const [id, t, tEnd] = pos;
@@ -673,6 +682,7 @@ const commands = {
   vedit reply <commentId> "text" [--resolve]
   vedit move <commentId> <seconds> [<end seconds>]   (open comments follow retimes on their own; this fixes one by hand)
   vedit resolve <commentId...>
+  vedit fixed <commentId...>   (review batch: fixed and checked, final check and resolve still to come)
   vedit comment <versionId|vN> <seconds> "text"
   vedit validate
   vedit guide motion                      how to write motion graphics (read before writing or changing one)

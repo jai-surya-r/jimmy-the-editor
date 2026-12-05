@@ -366,20 +366,22 @@ export class ChatManager {
     return turn.length + back.length > 0;
   }
 
-  // Review auto-fix: a chat sent a batch of comments (autofix.js) is "fixing" until that turn ends (a compact
-  // first, when the cache was cold, counts as part of it). While a project has one, graphics changed in it wait
-  // to render (motion.js defer) and pre-rendering doesn't plan again (prerender.js), so nothing renders a
-  // half-done batch; what earlier batches changed keeps rendering.
-  markBatch(s) { if (s) s.fixBatch = true; }
+  // Review auto-fix: a chat sent a batch of comments on a sequence (autofix.js) is "fixing" it until that turn
+  // ends (a compact first, when the cache was cold, counts as part of it). Graphics that sequence shows wait to
+  // render (motion.js defer) and it isn't pre-rendered again (prerender.js), so nothing renders a half-done batch;
+  // other sequences, and what earlier batches changed, keep rendering. seqId '*': the sequence isn't known (all).
+  // Each batch is "<seqId>@<n>", so the next batch on the same sequence is told apart from the one that ended.
+  markBatch(s, seqId) { if (s) s.fixBatch = `${seqId || '*'}@${(this.batchN = (this.batchN || 0) + 1)}`; }
+  // the batches being fixed in this project ("<seqId>@<n>"), sorted ([] when none)
   fixing(projectId) {
     const all = [this.sessions.get(projectId), ...(this.background.get(projectId) || [])].filter(Boolean);
-    let on = false;
+    const on = new Set();
     for (const s of all) {
       if (!s.fixBatch) continue;
-      if (s.running && (s.busy || s.compacting || s.afterCompact)) on = true;
-      else s.fixBatch = false;
+      if (s.running && (s.busy || s.compacting || s.afterCompact)) on.add(s.fixBatch);
+      else s.fixBatch = null;
     }
-    return on;
+    return [...on].sort();
   }
 
   // Every running Claude chat (shown or in the background)

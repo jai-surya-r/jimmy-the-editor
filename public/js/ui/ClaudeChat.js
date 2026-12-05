@@ -122,11 +122,12 @@ export async function startChat(projectId, mode = 'new', sessionId, { linkSequen
 // Send a prompt from elsewhere in the editor (starts or continues the chat on the server if needed). With a
 // sessionId it goes to that chat (a sequence's linked chat), which works in the background: the panel stays put.
 // freshSequence: a sequence whose chat is on another computer: a new chat for it starts, in the background
-// batch: a batch of review comments (autofix.js): graphics it changes render when the turn ends (server)
+// batch: a batch of review comments (autofix.js), true or its sequence id: graphics that sequence shows render when
+// the turn ends (server)
 export async function sendChatPrompt(projectId, text, { sessionId, files, freshSequence, batch } = {}) {
   chatSession(projectId);
   const prefs = loadPref('chat.prefs', {});
-  await post(`/api/p/${projectId}/chat/send`, { text, files, sessionId: sessionId || undefined, freshSequence: freshSequence || undefined, batch: batch || undefined, mode: 'continue', model: prefs.model || '', codexModel: prefs.codexModel || '', effort: prefs.effort || '', permissionMode: prefs.permissionMode || 'default' });
+  await post(`/api/p/${projectId}/chat/send`, { text, files, sessionId: sessionId || undefined, freshSequence: freshSequence || undefined, batch: batch ? true : undefined, batchSeq: typeof batch === 'string' ? batch : undefined, mode: 'continue', model: prefs.model || '', codexModel: prefs.codexModel || '', effort: prefs.effort || '', permissionMode: prefs.permissionMode || 'default' });
 }
 
 // Where a message from the editor goes: the chat linked to the sequence you're on (seqId, default the current

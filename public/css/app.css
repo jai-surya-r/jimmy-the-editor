@@ -1470,6 +1470,7 @@ span.mo-twirl { cursor: inherit; }
 .auto-tag { white-space: nowrap; flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; padding: 1px 6px; border-radius: 8px; background: var(--panel-2); color: var(--text-3, #999); }
 .auto-tag.is-working { background: rgba(139, 123, 255, 0.18); color: #c9c0ff; }
 .auto-tag.is-needs { background: rgba(245, 196, 81, 0.16); color: #f5c451; }
+.auto-tag.is-fixed { background: rgba(94, 200, 140, 0.16); color: #7fd9a6; }
 
 /* ------------------------------------------------------------------ flexible layout (Step 83)
    Side panels keep the width you gave them while there is room and give way, down to a working minimum, when the

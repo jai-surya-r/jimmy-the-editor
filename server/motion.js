@@ -19,7 +19,7 @@ import { perflog } from './perflog.js';
 import { sha1, toPosix, safeJoin, uniqueFileName, APP_DIR, exists } from './util.js';
 import { findBrowser, spawnBrowser, killBrowser } from './render.js';
 import { appHost, openMotionWindow } from './apphost.js';
-import { uid } from '../public/js/core/model.js';
+import { uid, sequencesShowing } from '../public/js/core/model.js';
 import { tempRoot } from './cachedir.js';
 import { moveFile } from './layout.js';
 
@@ -370,9 +370,10 @@ export class MotionService {
       return { want: Math.max(1, Math.floor((budget.capacity() * 4) / 3)), waitingSince: head?.since ?? null, rush: [head, ...active].some((j) => j?.rush) };
     };
     this.jobs = new Map(); // `${projectId}:${mediaId}` -> job (queued or running)
-    // projects whose Claude is fixing a batch of review comments (chats.js fixing): a graphic changed now waits
-    // (job.deferred) until the batch is done, then renders while Claude works on the next one
-    this.deferring = new Set();
+    // projectId -> the batches of review comments Claude is fixing ("<seqId>@<n>", chats.js fixing; '*': all): a
+    // graphic one of them shows waits (job.deferred) until its batch is done, then renders while Claude works on
+    // the next one. Graphics only other sequences use render as usual.
+    this.deferring = new Map();
     this.timers = new Map();
     this.watchers = new Map();
     this.listings = new Map(); // folder -> { at, gen, files, byExt } (signature's walk, shared by every composition in it)
@@ -591,8 +592,11 @@ export class MotionService {
   // at: place in the stack (a render redone after an edit keeps the place of the one it replaces)
   enqueue(handle, item, d, sig, file, { at = -1, rush = false, held = false, since = Date.now() } = {}) {
     let resolveDone;
-    const deferred = this.deferring.has(handle.id) && !rush;
-    const job = { key: `${handle.id}:${item.id}`, handle, mediaId: item.id, sig, file, d, canceled: false, rush: !!rush, held: !!held, deferred, since, done: new Promise((r) => { resolveDone = r; }) };
+    const deferred = !rush && this.waitsForBatch(handle, item.id);
+    // the batches running when it was queued: only those can hold it back later (a render queued before a batch
+    // started carries on through it)
+    const batches = [...(this.deferring.get(handle.id) || [])];
+    const job = { key: `${handle.id}:${item.id}`, handle, mediaId: item.id, sig, file, d, canceled: false, rush: !!rush, held: !!held, deferred, batches, since, done: new Promise((r) => { resolveDone = r; }) };
     job.resolveDone = resolveDone;
     this.jobs.set(job.key, job);
     if (at >= 0) this.queue.splice(Math.min(at, this.queue.length), 0, job); else this.queue.push(job);
@@ -648,16 +652,36 @@ export class MotionService {
     return true;
   }
 
-  // A batch of review comments started (on) or ended (off) in this project. Off: what it changed renders now.
-  setDeferring(projectId, on) {
-    if (on) { this.deferring.add(projectId); return; }
-    if (!this.deferring.delete(projectId)) return;
+  // Is a sequence showing this graphic (directly or nested) being fixed in a batch of review comments? A graphic
+  // no sequence uses yet doesn't wait.
+  waitsForBatch(handle, mediaId, among) {
+    // batches are "<seqId>@<n>" (chats.js markBatch)
+    const seqs = (this.deferring.get(handle.id) || []).filter((b) => !among || among.includes(b)).map((b) => b.split('@')[0]);
+    if (!seqs?.length) return false;
+    if (seqs.includes('*')) return true;
+    const doc = handle.doc;
+    const users = (doc?.sequences || []).filter((s) => s.clips?.some((c) => c.media === mediaId)).map((s) => s.id);
+    if (!users.length) return false;
+    const showing = sequencesShowing(doc, users);
+    return seqs.some((id) => showing.has(id));
+  }
+  // The sequences being fixed in this project changed (a batch started or ended), or a graphic changed sequences:
+  // graphics waiting for a batch that ended render now; one queued during a batch and placed in its sequence since
+  // waits for it. A render queued before a batch started isn't held back by it.
+  setDeferring(projectId, seqs) {
+    if (seqs?.length) this.deferring.set(projectId, seqs); else this.deferring.delete(projectId);
+    let changed = false;
     for (const j of this.jobs.values()) {
-      if (j.handle.id !== projectId || !j.deferred) continue;
-      j.deferred = false;
-      j.since = Date.now();
-      this.setStatus(j.handle, j.mediaId, { deferred: false });
+      if (j.handle.id !== projectId || this.running.has(j)) continue;
+      const wait = !j.rush && !j.released && this.waitsForBatch(j.handle, j.mediaId, j.batches);
+      if (wait === !!j.deferred) continue;
+      j.deferred = wait;
+      if (!wait) { j.since = Date.now(); j.released = true; } // its batch ended: the next one doesn't hold it again
+      this.setStatus(j.handle, j.mediaId, { deferred: wait });
+      changed = true;
     }
+    if (!changed) return;
+    this.stackChanged();
     this.pump();
     budget.workChanged();
   }
@@ -735,6 +759,7 @@ export class MotionService {
     // an export needs them now: they don't wait for a batch of review comments to end
     for (const id of mediaIds) {
       const j = this.jobs.get(`${handle.id}:${id}`);
+      if (j) j.released = true;
       if (j?.deferred) { j.deferred = false; this.setStatus(handle, id, { deferred: false }); }
     }
     this.pump();

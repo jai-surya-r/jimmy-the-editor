@@ -451,6 +451,20 @@ export const nestSize = (id) => nestSizes.get(id) || null;
 // the whole mix (and its track's mute, solo and volume). A nested video clip with `audioClip: true` leaves its sound
 // to such a clip; one without (made before nested sound had a clip of its own) still plays its sequence's sound.
 export const isNestAudio = (c) => c?.type === 'audio' && !!c.sequence;
+// The given sequence ids plus every sequence that nests one of them (at any depth): the sequences whose picture
+// or sound a change in them reaches.
+export function sequencesShowing(doc, ids) {
+  const out = new Set(ids);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const s of doc?.sequences || []) {
+      if (out.has(s.id) || !s.clips?.some((c) => c.sequence && out.has(c.sequence))) continue;
+      out.add(s.id);
+      grew = true;
+    }
+  }
+  return out;
+}
 const hasNested = (seq) => !!seq?.clips?.some((c) => c.type === 'sequence' || isNestAudio(c));
 
 // A copy of inner clip `ic` placed where nested clip `c` shows it (trimmed to c's window w0..w1 of the inner

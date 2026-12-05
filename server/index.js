@@ -1104,7 +1104,7 @@ route('POST', '/api/p/:id/chat/send', async (req, { id }) => {
     const name = linkedSequence(h, body.sessionId)?.name;
     if (s.busy || s.compacting) throw httpError(409, `${name ? `The "${name}" chat` : 'That chat'} is still working: send this when it finishes.`);
     if (!chats.sendTo(s, body.text || '', body.files)) throw httpError(409, 'Nothing to send.');
-    if (body.batch) { chats.markBatch(s); syncFixing(id); }
+    if (body.batch) { chats.markBatch(s, body.batchSeq); syncFixing(id); }
     chats.emitLive(id);
     return { ok: true, sessionId: body.sessionId };
   }
@@ -1114,7 +1114,7 @@ route('POST', '/api/p/:id/chat/send', async (req, { id }) => {
     const s = chats.startBackgroundFor(id, h.dir, body.freshSequence, { model: body.model, effort: body.effort, permissionMode: body.permissionMode, configDir: accountFor(id), kit });
     if (s.busy || s.compacting) throw httpError(409, 'That chat is still working: send this when it finishes.');
     if (!chats.sendTo(s, body.text || '', body.files)) throw httpError(409, 'Nothing to send.');
-    if (body.batch) { chats.markBatch(s); syncFixing(id); }
+    if (body.batch) { chats.markBatch(s, body.batchSeq); syncFixing(id); }
     chats.emitLive(id);
     return { ok: true };
   }
@@ -1126,20 +1126,22 @@ route('POST', '/api/p/:id/chat/send', async (req, { id }) => {
   const cur = chats.info(id);
   if (cur.busy || cur.compacting) throw httpError(409, 'Claude is still working: wait for it to finish, or press Stop.');
   if (!chats.send(id, body.text || '', body.files)) throw httpError(409, 'Nothing to send.');
-  if (body.batch) { chats.markBatch(chats.sessions.get(id)); syncFixing(id); }
+  if (body.batch) { chats.markBatch(chats.sessions.get(id), body.batchSeq); syncFixing(id); }
   return { ok: true };
 });
-// Review auto-fix batches (chats.js fixing): while one is being fixed, graphics it changes wait to render and
-// pre-rendering doesn't plan again; when it ends, they start (and run while Claude fixes the next batch).
-const fixingNow = new Set();
+// Review auto-fix batches (chats.js fixing), per sequence: while one is being fixed, graphics that sequence shows
+// wait to render and it isn't pre-rendered again; when it ends, they start (and run while Claude fixes the next
+// batch). Other sequences render as usual.
+const fixingNow = new Map(); // projectId -> sequence ids being fixed
 function syncFixing(id) {
-  const on = chats.fixing(id);
-  if (on === fixingNow.has(id)) return;
-  if (on) fixingNow.add(id); else fixingNow.delete(id);
-  motion.setDeferring(id, on);
-  prerender.setFixing(id, on);
+  const seqs = chats.fixing(id);
+  // unchanged: a graphic placed in (or moved out of) a sequence being fixed since it was queued is looked at again
+  if (seqs.join('|') === (fixingNow.get(id) || []).join('|')) { if (seqs.length) motion.setDeferring(id, seqs); return; }
+  if (seqs.length) fixingNow.set(id, seqs); else fixingNow.delete(id);
+  motion.setDeferring(id, seqs);
+  prerender.setFixing(id, seqs);
 }
-setInterval(() => { for (const id of new Set([...projects.handles.keys(), ...fixingNow])) syncFixing(id); }, 1000).unref?.();
+setInterval(() => { for (const id of new Set([...projects.handles.keys(), ...fixingNow.keys()])) syncFixing(id); }, 1000).unref?.();
 // the project's Claude chats from every account, newest first (picking one continues it with the project's account)
 route('GET', '/api/p/:id/chats', async (_req, { id }) => {
   const h = await needProject(id);

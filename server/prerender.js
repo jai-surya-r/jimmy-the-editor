@@ -21,7 +21,7 @@ import { sha1, readJson, writeFileAtomic } from './util.js';
 import { layoutFor } from './layout.js';
 import { outputSpec } from './render.js';
 import { planSequence, writeSpec, touch, sweepOutdated, enforceCap, clearSequence, approvedFile, chunksRoot } from './chunks.js';
-import { sequenceDuration, isVisualClip } from '../public/js/core/model.js';
+import { sequenceDuration, isVisualClip, sequencesShowing } from '../public/js/core/model.js';
 
 const SETTLE_MS = 4000; // wait this long after the last change before rendering
 const SETTLE_EDITING_MS = 20000; // ... while someone is working in the editor (lighter pre-rendering)
@@ -43,7 +43,7 @@ export class PrerenderManager {
     this.status = new Map(); // projectId -> { [seqId]: { total, ready, waiting, approved, frames, chunks } }
     this.versions = new Map(); // projectId -> Map(versionId -> status), to notice approvals
     this.held = new Set(); // projects whose cache was just cleared: wait for the next edit
-    this.fixing = new Set(); // projects whose Claude is fixing a batch of review comments: planned again when it ends
+    this.fixing = new Map(); // projectId -> sequence ids Claude is fixing a batch of review comments in ('*': all): planned again when it ends
     this.lastSweep = new Map();
     this.statusTimers = new Map();
     this.capTimer = setInterval(() => this.checkCap().catch(() => {}), SWEEP_EVERY_MS);
@@ -121,15 +121,17 @@ export class PrerenderManager {
   }
 
   // A batch of review comments started or ended (index.js, from chats.js fixing)
-  setFixing(projectId, on) {
-    if (on) { this.fixing.add(projectId); return; }
-    if (this.fixing.delete(projectId)) this.schedule(projectId, 500);
+  setFixing(projectId, seqs) {
+    const before = this.fixing.get(projectId) || [];
+    if (seqs?.length) this.fixing.set(projectId, seqs); else this.fixing.delete(projectId);
+    if (before.some((id) => !seqs?.includes(id))) this.schedule(projectId, 500);
   }
 
   async run(projectId) {
     // a half-done batch isn't planned: the chunks planned before it keep rendering, the batch's changes are
-    // planned when it ends (setFixing)
-    if (this.fixing.has(projectId)) return;
+    // planned when it ends (setFixing). Only its sequence (and ones nesting it); others are planned as usual.
+    const fixing = (this.fixing.get(projectId) || []).map((b) => b.split('@')[0]); // batches are "<seqId>@<n>"
+    if (fixing.includes('*')) return;
     if (this.busy.has(projectId)) { this.busy.set(projectId, true); return; }
     this.busy.set(projectId, false);
     try {
@@ -140,7 +142,12 @@ export class PrerenderManager {
         && !this.media.proxiesPending(projectId) && (!this.light() || this.isActive(projectId));
       const wanted = on ? this.targets(handle) : [];
       const status = {};
-      for (const seq of wanted) status[seq.id] = await this.planSequence(handle, seq);
+      const frozen = fixing.length ? sequencesShowing(handle.doc, fixing) : null;
+      const before = this.status.get(projectId) || {};
+      for (const seq of wanted) {
+        if (frozen?.has(seq.id)) { if (before[seq.id]) status[seq.id] = before[seq.id]; continue; }
+        status[seq.id] = await this.planSequence(handle, seq);
+      }
       // sequences that are no longer targets (or pre-rendering was switched off): drop what was queued for them
       for (const seqId of Object.keys(this.status.get(projectId) || {})) if (!status[seqId]) this.renders.setBackground(projectId, seqId, []);
       if (!on) this.renders.clearBackground(projectId);

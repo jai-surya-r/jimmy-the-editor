@@ -740,7 +740,7 @@ function CommentsPanel({ tab, version, comments, fps, t, active, onPick, onAdd, 
     <div class="comment-list" ref=${listRef}>
       ${shown.length ? shown.map((c) => html`<${Comment} key=${c.id} c=${c} query=${qq} fps=${fps} active=${active === c.id} onPick=${() => onPick(c)}
         onResolve=${() => update(c.id, (x) => { x.resolved = !x.resolved; x.resolvedAt = x.resolved ? new Date().toISOString() : null; })}
-        onReply=${(txt) => update(c.id, (x) => { x.replies.push({ id: uid('r'), author: 'You', text: txt, createdAt: new Date().toISOString() }); x.resolved = false; if (liveTimeline && x.auto?.state === 'needs') delete x.auto; })}
+        onReply=${(txt) => update(c.id, (x) => { x.replies.push({ id: uid('r'), author: 'You', text: txt, createdAt: new Date().toISOString() }); x.resolved = false; if (liveTimeline && (x.auto?.state === 'needs' || x.auto?.state === 'fixed')) { delete x.auto; delete x.fixed; } })}
         onRerun=${liveTimeline ? () => rerun(tab, c) : null} autoOn=${autoOn} claudeBusy=${claudeBusy}
         onAsk=${() => onAskOne(c)}
         onEdit=${(txt, nextRefs) => update(c.id, (x) => { x.text = txt; x.refs = nextRefs; x.editedAt = new Date().toISOString(); })}
@@ -821,7 +821,8 @@ function Comment({ tab, c, fps, active, onPick, onResolve, onReply, onAsk, onEdi
       <button class="tc-chip" onClick=${(e) => { e.stopPropagation(); onPick(); }}>${timecode(c.t, fps)}${c.tEnd != null ? ` → ${timecode(c.tEnd, fps)}` : ''}</button>
       ${c.drawing?.length ? html`<${Icon} name="pen" size=${12} class="muted" />` : null}
       <div class="spacer"></div>
-      ${onRerun && !c.resolved && c.author !== 'Claude' ? (c.auto?.state === 'working' ? html`<span class="auto-tag is-working"><span class="spinner spinner-xs"></span>Claude</span>`
+      ${onRerun && !c.resolved && c.author !== 'Claude' ? (c.auto?.state === 'working' ? html`<span class="auto-tag is-working"><span class="spinner spinner-xs"></span>Claude${c.fixed ? ' · fixed' : ''}</span>`
+        : c.auto?.state === 'fixed' ? html`<span class="auto-tag is-fixed" title="Claude made and checked this fix, but stopped before its final check and resolving it: look at it, then resolve it, reply or re-run">fixed, not checked</span>`
         : c.auto?.state === 'needs' ? html`<span class="auto-tag is-needs" title=${c.auto.error || 'Claude finished without resolving it: read its reply, then reply or re-run'}>needs you</span>`
         : !c.auto && autoOn ? html`<span class="auto-tag">queued</span>` : null) : null}
       <span class="comment-time">${timeAgo(c.createdAt)}</span>
