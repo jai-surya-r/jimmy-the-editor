@@ -128,10 +128,14 @@ export class MediaService {
 
   // A/B-roll footage of a template project has its proxy in that roll's Proxies folder (layout.js), the rest in the
   // cache. A proxy next to the footage is out of date once the footage is newer (replaced by another take).
-  async findProxy(handle, abs, key, ext, mtimeMs) {
+  // Footage dated in the future (a camera whose clock runs ahead) is newer than any proxy, so its date says
+  // nothing: the time the file was put on this drive is used instead (without one, the proxy there is kept).
+  // Comparing its date made such proxies again every time the project opened.
+  async findProxy(handle, abs, key, ext, src) {
     const f = handle.layout?.proxyFile?.(abs, ext);
     const st = f && (await fsp.stat(f).catch(() => null));
-    if (st && st.mtimeMs >= mtimeMs - 2000) return f;
+    const since = src.mtimeMs > Date.now() + 60000 ? (src.birthtimeMs > 0 && src.birthtimeMs <= Date.now() + 60000 ? src.birthtimeMs : 0) : src.mtimeMs;
+    if (st && st.mtimeMs >= since - 2000) return f;
     const c = this.cacheFile(handle, key, `proxy.${ext}`);
     return !f && (await there(c)) ? c : null;
   }
@@ -189,7 +193,7 @@ export class MediaService {
         || (proxyMode === 'always' && meta.type === 'video')
         || (proxyMode === 'auto' && meta.type === 'video' && (area > lim.proxyAbove || (lim.proxyFps && area > lim.proxyFps.above && meta.fps > lim.proxyFps.fps)));
       const proxyExt = proxyExtFor(meta);
-      const proxyPath = await this.findProxy(handle, abs, key, proxyExt, st.mtimeMs);
+      const proxyPath = await this.findProxy(handle, abs, key, proxyExt, st);
       const proxyReady = !!proxyPath;
       const thumbsMeta = await readJson(this.cacheFile(handle, key, 'thumbs.json'));
       this.set(handle.id, item.id, {
@@ -387,6 +391,11 @@ export class MediaService {
     if (out !== cached && fs.existsSync(cached)) {
       // made into the cache by an earlier version: move it next to the footage instead of encoding again
       try { await moveFile(cached, out); } catch { out = cached; }
+      this.set(handle.id, mediaId, { proxy: 'ready', proxyProgress: 1, proxyPath: out });
+      return;
+    }
+    // the roll's Proxies folder can't be written (a read-only drive): one made into the cache before is used
+    if (out === cached && fs.existsSync(cached)) {
       this.set(handle.id, mediaId, { proxy: 'ready', proxyProgress: 1, proxyPath: out });
       return;
     }

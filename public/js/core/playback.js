@@ -17,6 +17,11 @@ export function setMuted(m) { muteStore.set({ muted: !!m }); savePref('edit.mute
 
 // Browsers refuse a playbackRate outside this range (the assignment throws), e.g. a 5% clip or a 4x clip shuttled at 8x.
 const mediaRate = (r) => Math.min(16, Math.max(0.0625, r));
+// A player asked to play (or to seek) that gets no data and makes no progress for this long is stuck (see watchStall).
+const STALL_MS = 6000;
+// a paused player that should be getting something: a seek, or the start of its file while the browser is loading it
+// (one loaded ahead for the next clip; when the browser stops loading on its own, it isn't waiting)
+const waiting = (el) => el.seeking || (el.readyState < 2 && el.networkState === 2);
 
 let graph = null;
 // Bumped when the audio graph is replaced (rebuildAudio): every engine then makes its clips' audio again on the new one.
@@ -194,6 +199,10 @@ export class PlaybackEngine {
     el.preload = 'auto';
     if (kind === 'video') { el.muted = true; el.playsInline = true; }
     el.addEventListener('loadeddata', () => this.invalidate());
+    // signs of life, for watchStall: data arriving, or the playhead of the file moving
+    entry.aliveAt = performance.now();
+    const alive = () => { entry.aliveAt = performance.now(); };
+    for (const ev of ['progress', 'timeupdate', 'loadeddata', 'canplay', 'playing', 'seeked']) el.addEventListener(ev, alive);
     el.addEventListener('seeked', () => {
       if (entry.pending != null && Math.abs(entry.pending - el.currentTime) > 0.001) {
         const p = entry.pending;
@@ -303,6 +312,7 @@ export class PlaybackEngine {
         else el.currentTime = target;
       }
     }
+    this.watchStall(e, 'video', playing ? !el.ended : waiting(el), now);
   }
 
   syncAudio(c, srcTime, playing, gain, now) {
@@ -337,6 +347,24 @@ export class PlaybackEngine {
       if (!el.paused) el.pause();
       if (!el.seeking && Math.abs(el.currentTime - target) > 0.05) el.currentTime = target;
     }
+    this.watchStall(e, 'audio', playing ? !el.ended : waiting(el), now);
+  }
+
+  // A player that should be playing (or seeking) but gets no data and makes no progress for STALL_MS is stuck: a
+  // read of its file that hung (a busy or network drive), or the file replaced under it while it played. The
+  // browser reports no error for that, so before, it stayed stuck until the editor was reloaded: the playhead ran
+  // on with no picture and no sound. It now counts as failed, so the next frame makes a new one (retryFailed:
+  // 5 times a minute at most).
+  watchStall(e, kind, busy, now) {
+    if (!busy) { e.busySince = null; return; }
+    if (e.busySince == null) e.busySince = now;
+    const quiet = now - Math.max(e.busySince, e.aliveAt || 0);
+    if (e.error || quiet < STALL_MS) return;
+    noteAudio(`${kind} element stalled for ${Math.round(quiet)} ms (ready state ${e.el.readyState}, network state ${e.el.networkState}) for ${e.mediaId || 'a file'}: made again`);
+    e.error = true;
+    e.errAt = now - 1000; // made again at the next frame
+    e.busySince = null;
+    this.invalidate();
   }
 
   // play() said no. Interrupted by a seek or a pause (AbortError): nothing wrong, the next frame asks again. Not
