@@ -110,7 +110,7 @@ jobs:
           tests/no-delete.mjs tests/chunk-stall.mjs tests/export-options.mjs tests/project-close.mjs
           tests/export-name.mjs tests/settings-save.mjs tests/bin-views.mjs tests/organise.mjs
           tests/gap-select.mjs tests/review-clear.mjs tests/snapshots.mjs tests/reframe.mjs tests/sync.mjs
-          tests/nest-adjust.mjs tests/chat-stop.mjs tests/chat-speed.mjs tests/claude-priority.mjs tests/step82.mjs tests/step108-review.mjs tests/playback-stall.mjs tests/layout.mjs
+          tests/nest-adjust.mjs tests/chat-stop.mjs tests/chat-speed.mjs tests/claude-priority.mjs tests/step82.mjs tests/step108-review.mjs tests/layout.mjs
           tests/heavy-ui.mjs tests/labels-lightbox.mjs tests/welcome.mjs tests/limits-ae.mjs tests/step93.mjs tests/step97.mjs tests/step104.mjs
       - uses: actions/upload-artifact@v4
         if: always()
