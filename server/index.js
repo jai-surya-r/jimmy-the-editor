@@ -665,8 +665,10 @@ route('POST', '/api/p/:id/media/:mid/replace-check', async (req, { id, mid }) =>
   } else if (meta.type !== 'image' && item.duration && Math.abs(meta.duration - item.duration) > 0.05) {
     warnings.push(`Duration differs: ${item.duration.toFixed(3)}s → ${meta.duration.toFixed(3)}s (every used range is still covered).`);
   }
-  if (audioClips && !meta.hasAudio) warnings.push(`The new file has no audio — ${audioClips} audio clip${audioClips > 1 ? 's' : ''} using this item will be silent.`);
-  return { ok: !errors.length, errors, warnings, old, meta, path: h.relativize(file), name: path.basename(file), clips, need };
+  // a new file without sound: the editor offers to keep the audio clips on the current file (only the picture is
+  // replaced), or to let them go silent (replace.js)
+  const audioLost = audioClips && !meta.hasAudio && meta.type === 'video' ? audioClips : 0;
+  return { ok: !errors.length, errors, warnings, old, meta, path: h.relativize(file), name: path.basename(file), clips, need, audioLost };
 });
 
 // LUTs: list .cube files the editor can offer, and serve one by path.
