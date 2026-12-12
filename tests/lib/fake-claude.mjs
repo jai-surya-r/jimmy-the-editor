@@ -89,8 +89,7 @@ process.stdin.on('data', (d) => {
       result();
       continue;
     }
-    // FAKE_CLAUDE_REVIEW_HOLD: a batch of review comments keeps working (like "fg") until the chat is stopped
-    if (/\bfg\b/.test(text) || (process.env.FAKE_CLAUDE_REVIEW_HOLD && /review comment/.test(text))) {
+    if (/\bfg\b/.test(text)) {
       assistant([{ type: 'tool_use', id: 'toolu_fg1', name: 'Bash', input: { command: 'node long-job.js', description: 'Run the long job' } }]);
       setTimeout(() => {
         running.set('tfg1', 'toolu_fg1');

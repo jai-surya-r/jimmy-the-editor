@@ -275,7 +275,6 @@ const commands = {
       const r = await call('POST', `/api/p/${pid}/still`, { sequenceId: seq?.id, time: t, out, ...frameSize() });
       if (r.error) die(r.error);
       console.log(times.length > 1 ? `${f2(t)}s  ${r.path}` : r.path);
-      if (r.live?.length) console.log(`    (drawn from its HTML, not yet rendered: ${r.live.join(', ')})`);
     }
   },
 
@@ -408,15 +407,6 @@ const commands = {
     console.log(`Resolved ${ids.join(', ')}`);
   },
 
-  // a batch of review comments: these are fixed and checked one by one, the final check and resolve are still to
-  // come; if the turn stops before then, the Review tab shows them as "fixed, not checked" rather than "needs you"
-  async fixed() {
-    const ids = pos;
-    if (!ids.length) die('usage: vedit fixed <commentId...>');
-    await updateReviews((r) => { for (const id of ids) { const c = r.comments.find((x) => x.id === id); if (!c) die(`no comment ${id}`); c.fixed = new Date().toISOString(); } });
-    console.log(`Marked fixed: ${ids.join(', ')} (resolve them after the final check)`);
-  },
-
   async move() {
     // vedit move <commentId> <seconds> [<end seconds>]  — put an open comment back on its moment after a retime
     const [id, t, tEnd] = pos;
@@ -502,12 +492,6 @@ const commands = {
       let said = '', saidAt = 0, started = null, moved = Date.now(), lastP = -1;
       while (r.status?.state === 'queued' || r.status?.state === 'rendering') {
         const st = r.status;
-        // changed while fixing a batch of review comments: it renders when the batch is done, not now
-        if (st.deferred) {
-          console.log(`${r.id}  waits to render until this batch of review comments is done (it renders while you work on the next one). Check it now with \`vedit motion frame ${r.id} <seconds…>\` or \`vedit frame <seconds…>\` (both draw it from its HTML).`);
-          show(r);
-          return r;
-        }
         const frames = Math.max(1, Math.round(r.spec.duration * r.spec.fps));
         let line;
         if (st.state === 'queued') {
@@ -682,7 +666,6 @@ const commands = {
   vedit reply <commentId> "text" [--resolve]
   vedit move <commentId> <seconds> [<end seconds>]   (open comments follow retimes on their own; this fixes one by hand)
   vedit resolve <commentId...>
-  vedit fixed <commentId...>   (review batch: fixed and checked, final check and resolve still to come)
   vedit comment <versionId|vN> <seconds> "text"
   vedit validate
   vedit guide motion                      how to write motion graphics (read before writing or changing one)

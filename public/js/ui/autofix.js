@@ -2,14 +2,9 @@
 // batch never mixes sequences. It goes to the chat linked to that sequence (see chatlinks.js), which works in the
 // background, so several sequences' chats fix their comments side by side; a sequence without a chat uses the
 // chat shown in the panel (one batch at a time there). Once five are waiting and no new one has come in for ten
-// seconds, the five oldest are sent in one turn. Claude plans the batch first, makes the fixes that don't move
-// anything, then the ones that change timing from the end of the timeline back, checking each with `vedit frame`
-// right after making it (the frames it looks at show in the chat). Each group done is marked with `vedit fixed`;
-// after a last check of what a timing fix moved, each is resolved with `vedit reply --resolve`. Graphics the
-// batch's sequence shows render when it ends, while Claude works on the next one (the server holds them:
-// chats.js fixing); `vedit frame` draws them from their HTML meanwhile. Fewer than five wait for the editor's "Send to Claude" (sendNow, per sequence), which
-// sends whatever is waiting. A comment still open when its turn ends is tagged "fixed, not checked" if Claude
-// marked it fixed, else "needs you"; neither is retried
+// seconds, the five oldest are sent in one turn; Claude fixes them one at a time and resolves each with
+// `vedit reply --resolve`. Fewer than five wait for the editor's "Send to Claude" (sendNow, per sequence), which
+// sends whatever is waiting. A comment still open when its turn ends is tagged "needs you" and isn't retried
 // until the editor re-runs it, replies to it or presses Send (when Claude never answered it). Between batches, a
 // Claude chat past 150k tokens of context is compacted first. Claude running in the terminal view pauses the
 // batches meant for the shown chat.
@@ -84,13 +79,9 @@ function prompt(list, reviews, seqName) {
   const name = seqName || vs.find((x) => x.id === list[0]?.version)?.sequenceName || 'the sequence';
   return `${list.length} review comment${list.length > 1 ? 's' : ''} on the live timeline of "${name}":\n${lines.join('\n')}\n\n`
     + `Run ${versions.map((v) => `\`vedit comments --open --version ${v}\``).join(' and ')} for their details, drawings and any reference images/links. `
-    + 'Work in this order:\n'
-    + '1. PLAN: read all of them first and sort them: (a) fixes that move nothing in time (text, typos, colour, position, size, volume, a graphic\'s look or params); (b) fixes that change timing (cuts, trims, moving clips, a graphic or clip getting longer or shorter); (c) ones you can\'t fix or need my input on: for those run `vedit reply <commentId> "your question"` without --resolve now. Note any that touch the same clip or moment and do them together.\n'
-    + '2. Make the (a) fixes one at a time, and CHECK each right after making it: `vedit frame <t>`, then Read the frame and look at it (for a graphic\'s animation, `vedit motion frame <id> <seconds…>`). A graphic you changed is drawn from its HTML there: it renders only when this batch is done, so don\'t run `vedit motion render`. Redo it if it looks wrong. When all (a) are done, mark them in one command: `vedit fixed <id1> <id2> …`.\n'
-    + '3. Then the (b) fixes, starting with the LATEST moment in the timeline and working back to the earliest, so a fix never shifts a comment you haven\'t done yet; check each right after making it, the same way. Jimmy moves open comments with the timeline (stretching them across a clip that changed length); if you added or removed time, put any that now sit on the wrong moment back with `vedit move <commentId> <seconds>`. When all (b) are done, mark them with `vedit fixed`.\n'
-    + '4. If a (b) fix moved or cut something you had already fixed, run `vedit comments --open` for the current times and ONE `vedit frame <t1> <t2> …` of those, and redo what broke.\n'
-    + '5. Resolve the fixed ones in one command: `vedit reply <id1> "what you changed" --resolve && vedit reply <id2> "…" --resolve` (one short line each).\n'
-    + 'Leave anything I changed on the timeline myself as it is.\n'
+    + 'Work through them ONE AT A TIME, in this order: fix it in project.json, check it with `vedit frame <t>`, then immediately run `vedit reply <commentId> "what you changed" --resolve` (one short line) before the next. '
+    + 'If you can\'t fix one or need my input, run `vedit reply <commentId> "your question"` without --resolve and move on to the next. '
+    + 'If a fix changes timing (a graphic gets longer or shorter, clips move), Jimmy moves the other open comments with the timeline, stretching them across a clip that changed length; if you added or removed time at one point, check each remaining comment from this list and put any that now sit on the wrong moment back with `vedit move <commentId> <seconds>`. '
     + `Fix only these comments, only in "${name}". This is the live timeline: do NOT render or export.`;
 }
 
@@ -106,9 +97,8 @@ export function startAutoFix(tab) {
     for (const c of cs) c.auto = typeof auto === 'function' ? auto(c) : auto;
   });
   const stamp = () => new Date().toISOString();
-  // to a sequence's linked chat (in the background), or to the shown chat (sid null); graphics that sequence
-  // shows wait to render until the turn ends (server)
-  const send = (sid, text, seqId) => sendChatPrompt(tab.projectId, text, { sessionId: sid || undefined, batch: seqId || true });
+  // to a sequence's linked chat (in the background), or to the shown chat (sid null)
+  const send = (sid, text) => sendChatPrompt(tab.projectId, text, { sessionId: sid || undefined });
   let shownBy = '';
   const tick = () => {
     if (!app.get().tabs.includes(tab.id)) { clearInterval(r.timer); r.timer = 0; return; }
@@ -150,8 +140,7 @@ export function startAutoFix(tab) {
       if (cs.busy || (!cur.sawBusy && now - cur.at <= START_MS)) continue;
       r.cur.delete(key);
       if (cur.phase !== 'fixing') continue;
-      // marked fixed (`vedit fixed`) but not resolved: the turn stopped before the final check
-      mark(cur.comments, (c) => ({ state: c.resolved ? 'done' : c.fixed ? 'fixed' : 'needs', at: stamp() }));
+      mark(cur.comments, (c) => ({ state: c.resolved ? 'done' : 'needs', at: stamp() }));
       // compact between batches once the context is big
       if (!cs.codex && cs.context > COMPACT_AT) {
         r.cur.set(key, { phase: 'compacting', comments: [], at: now, sawBusy: false, sid: cur.sid, seqId: cur.seqId });
@@ -188,8 +177,8 @@ export function startAutoFix(tab) {
       const ids = batch.map((c) => c.id);
       r.cur.set(key, { phase: 'fixing', comments: ids, at: now, sawBusy: false, sid, seqId });
       set('fixing', '', ids);
-      mark(ids, (c) => { delete c.fixed; return { state: 'working', at: stamp() }; });
-      send(sid, prompt(batch, reviews, findSequence(doc, seqId)?.name), seqId).catch((err) => {
+      mark(ids, { state: 'working', at: stamp() });
+      send(sid, prompt(batch, reviews, findSequence(doc, seqId)?.name)).catch((err) => {
         r.cur.delete(key);
         // the editor's own prompt got there first: the batch goes back in the queue
         if (/still working/.test(err.message)) mark(ids, null);
@@ -208,7 +197,7 @@ export function startAutoFix(tab) {
 // Send a timeline comment again: reopen it and send it (with anything else waiting on its sequence) as soon as
 // that sequence's chat is free.
 export function rerun(tab, c) {
-  tab.updateReviews((d) => { const x = d.comments.find((y) => y.id === c.id); if (!x) return false; x.resolved = false; x.resolvedAt = null; delete x.auto; delete x.fixed; });
+  tab.updateReviews((d) => { const x = d.comments.find((y) => y.id === c.id); if (!x) return false; x.resolved = false; x.resolvedAt = null; delete x.auto; });
   const seqId = liveRounds(tab.reviews).find((v) => v.id === c.version)?.sequence;
   sendNow(tab.projectId, seqId);
 }

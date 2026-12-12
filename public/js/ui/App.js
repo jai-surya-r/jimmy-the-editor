@@ -280,7 +280,7 @@ function MotionSection({ stack }) {
     <div class="job-top">
       ${x.state !== 'rendering' ? html`<span class="stack-grip" title="Drag to change the order"><${Icon} name="grip" size=${12} /></span>` : null}
       <div class="job-names"><b>${x.name}</b><span class="job-project"><${Icon} name="folder" size=${11} />${x.project}</span></div>
-      <span class="job-status is-${x.state}">${x.state === 'rendering' ? `${Math.round(x.progress * 100)}%` : x.state === 'held' ? `paused by you${x.progress ? ` · ${Math.round(x.progress * 100)}%` : ''}` : x.state === 'paused' ? `paused · ${Math.round(x.progress * 100)}%` : x.state === 'deferred' ? 'after Claude\'s batch' : `#${i + 1}`}${x.afterExport ? ' · after the export' : ''}${x.rush ? ' · now' : ''}</span>
+      <span class="job-status is-${x.state}">${x.state === 'rendering' ? `${Math.round(x.progress * 100)}%` : x.state === 'held' ? `paused by you${x.progress ? ` · ${Math.round(x.progress * 100)}%` : ''}` : x.state === 'paused' ? `paused · ${Math.round(x.progress * 100)}%` : `#${i + 1}`}${x.afterExport ? ' · after the export' : ''}${x.rush ? ' · now' : ''}</span>
     </div>
     ${x.state !== 'queued' && (x.state !== 'held' || x.progress) ? html`<div class="progress"><div style=${{ width: `${Math.round(x.progress * 100)}%` }}></div></div>` : null}
     ${x.state === 'rendering' ? html`<div class="job-actions"><div class="spacer"></div><button class="link-btn" onClick=${() => hold(x.key, true)}>Pause</button></div>` : null}

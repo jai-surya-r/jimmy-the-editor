@@ -182,12 +182,6 @@ async function runJob(spec, job) {
   await Promise.all([...new Set(seq.clips.filter((c) => c.type === 'image').map((c) => c.media))].map(async (mid) => {
     images.set(mid, await cachedImage(spec.projectId, mid, spec.media[mid]));
   }));
-  // stills only: graphics whose render is out of date, drawn by the server from their HTML at this moment
-  const live = new Map();
-  for (const [mid, x] of Object.entries(spec.live || {})) {
-    const img = await loadImage(`data:image/png;base64,${x.png}`);
-    if (img !== OFFLINE) live.set(mid, img);
-  }
   if (job.canceled) return;
 
   const canvas = document.createElement('canvas');
@@ -212,7 +206,7 @@ async function runJob(spec, job) {
       for (const l of tr.layers) {
         const c = l.clip;
         const m = mediaById[c.media];
-        if (c.type !== 'video' || !m || !spec.media[c.media]?.exists || live.has(c.media)) continue;
+        if (c.type !== 'video' || !m || !spec.media[c.media]?.exists) continue;
         let p = plan.get(c.id);
         if (!p) plan.set(c.id, p = { box: null, first: i, index: frameIndex(seq, c, t) });
         p.last = i;
@@ -256,7 +250,6 @@ async function runJob(spec, job) {
       for (const l of tr.layers) {
         const c = l.clip;
         if (c.type === 'image') sources.set(l, images.get(c.media) || OFFLINE);
-        if (c.type === 'video' && live.has(c.media)) { sources.set(l, live.get(c.media)); continue; }
         if (c.type !== 'video') continue;
         const p = plan.get(c.id);
         if (!p) { sources.set(l, OFFLINE); continue; }

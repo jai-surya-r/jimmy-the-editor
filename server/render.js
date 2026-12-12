@@ -24,7 +24,6 @@ import { engineFor, encoderArgs, decodePlan, gpuFailed } from './gpu.js';
 import { appHost, workerHostCommand } from './apphost.js';
 import {
   fpsRational, findSequence, flattenSequence, sequenceDuration, mediaMap, audibleTracks, uid, timecode, isBezierSeg, segmentValue,
-  resolveFrame,
 } from '../public/js/core/model.js';
 
 // Output formats. ProRes 4444 + alpha keeps the alpha channel: the sequence background is left transparent.
@@ -541,34 +540,9 @@ export class RenderManager {
     this.jobs.set(job.id, job);
     this.update(job, {});
     if (!opts.quiet) perflog.event('exportStart', { id: job.id, kind, label: job.label, quality, format, frames: job.frameCount });
-    if (kind === 'still') { if (!opts.quiet) await this.liveGraphics(job); this.queueStill(job); }
+    if (kind === 'still') this.queueStill(job);
     else this.runExport(job);
     return job;
-  }
-
-  // A still of the timeline (vedit frame): a graphic whose render is out of date (waiting, rendering, or held
-  // until Claude's batch of review comments is done) is drawn from its HTML at that moment instead of its older
-  // file, so Claude sees a change right after making it, without waiting for the render. (Not the Viewer's exact
-  // frames: those show what playback shows.)
-  async liveGraphics(job) {
-    if (!this.motion) return;
-    const handle = job.handle;
-    const seq = flattenSequence(job.doc, findSequence(job.doc, job.sequenceId));
-    if (!seq) return;
-    const live = {};
-    for (const tr of resolveFrame(seq, job.startFrame / seq.fps)) {
-      for (const l of tr.layers) {
-        const m = job.doc.media.find((x) => x.id === l.clip.media);
-        if (!m?.motion || live[m.id] || !this.motion.outdated(handle, m.id)) continue;
-        try {
-          const r = await this.motion.frames(handle, m, [l.srcTime], path.join(handle.layout.state, 'frames', 'live'));
-          live[m.id] = { png: (await fsp.readFile(r.frames[0].path)).toString('base64') };
-          fsp.unlink(r.frames[0].path).catch(() => {});
-          (job.live ||= []).push(m.name || m.id);
-        } catch (err) { console.warn('[render] live graphic:', err.message); }
-      }
-    }
-    if (Object.keys(live).length) job.liveImages = live;
   }
 
   // opts.audio: a key of AUDIO_FORMATS. Starts right away: it needs no render slots, only one ffmpeg.
@@ -1103,7 +1077,7 @@ export class RenderManager {
         jobId: t.runId, kind: 'still', projectId: handle.id, sequenceId: seq.id,
         project: { media: job.doc.media, sequences: [seq] },
         startFrame: job.startFrame, frameCount: 1, width: job.width, height: job.height,
-        scale: job.width / seq.width, media, transparent: !!job.opts.transparent, live: job.liveImages || null,
+        scale: job.width / seq.width, media, transparent: !!job.opts.transparent,
       },
     });
   }
