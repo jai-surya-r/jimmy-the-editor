@@ -1000,6 +1000,7 @@ function Toolbar({ tab, doc, seq, snap, linked, pps, minPps, maxPps, setPps, fit
     </div>
     <div class="spacer"></div>
     <div class="tool-group">
+      <${IconButton} icon="refresh" class="tl-refresh" title="Refresh media: load the clips' sound, video, waveforms and thumbnails again (when something is silent or missing its waveform)" onClick=${() => tab.refreshMedia()} />
       <${IconButton} icon="magnet" title="Snapping" kbd=${shortcutLabel('tl.snap')} active=${snap} onClick=${() => tab.ui.set({ snap: !snap })} />
       <${IconButton} icon="link" title="Linked selection (video + its audio move together; hold Alt to override)" active=${linked} onClick=${() => tab.ui.set({ linked: !linked })} />
       <${IconButton} icon="graph" title="Graph editor — value and speed curves of the selected clip's keyframes" kbd=${shortcutLabel('edit.graph')} active=${tab.ui.get().graph} onClick=${() => tab.ui.set({ graph: !tab.ui.get().graph })} />

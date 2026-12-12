@@ -106,7 +106,7 @@ jobs:
           JIMMY_APP: electron
         run: >-
           node tests/run-suite.mjs "Electron app on macOS"
-          tests/timeline-ui.mjs tests/shortcut-split.mjs tests/accounts-remove.mjs tests/stuck-tab.mjs tests/timecode-jump.mjs
+          tests/timeline-ui.mjs tests/shortcut-split.mjs tests/accounts-remove.mjs tests/stuck-tab.mjs tests/timecode-jump.mjs tests/media-refresh.mjs
           tests/no-delete.mjs tests/chunk-stall.mjs tests/export-options.mjs tests/project-close.mjs
           tests/export-name.mjs tests/settings-save.mjs tests/bin-views.mjs tests/organise.mjs
           tests/gap-select.mjs tests/review-clear.mjs tests/snapshots.mjs tests/reframe.mjs tests/sync.mjs

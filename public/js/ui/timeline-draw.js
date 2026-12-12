@@ -11,11 +11,19 @@ const listeners = new Set();
 export function onAssetLoaded(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 const emit = () => { for (const fn of listeners) fn(); };
 
+// A thumbnail strip or waveform that didn't load (the server busy rendering, a drive slow to answer) is asked for
+// again on a later redraw: after 2 s, then 4, 8 ... up to a minute. It used to be asked for once, so a failed one
+// stayed missing until Jimmy restarted.
+const again = (x) => { x.failed = (x.failed || 0) + 1; x.retryAt = performance.now() + Math.min(60000, 1000 * 2 ** x.failed); setTimeout(emit, Math.min(60000, 1000 * 2 ** x.failed) + 50); };
+const due = (x) => x && !x.ok && x.retryAt && performance.now() >= x.retryAt;
 function sprite(url) {
   let s = sprites.get(url);
-  if (!s) {
-    s = { img: new Image(), ok: false };
-    s.img.onload = () => { s.ok = true; emit(); };
+  if (!s || due(s)) {
+    const failed = s?.failed || 0;
+    s = { img: new Image(), ok: false, failed };
+    const me = s;
+    s.img.onload = () => { me.ok = true; emit(); };
+    s.img.onerror = () => again(me);
     s.img.src = url;
     sprites.set(url, s);
   }
@@ -23,13 +31,17 @@ function sprite(url) {
 }
 function wave(url) {
   let w = waves.get(url);
-  if (!w) {
-    w = { data: null };
+  if (!w || due(w)) {
+    const failed = w?.failed || 0;
+    w = { data: null, ok: false, failed };
+    const me = w;
     waves.set(url, w);
-    fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null)).then((b) => { if (b) { w.data = new Uint8Array(b); emit(); } }).catch(() => {});
+    fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null)).then((b) => { if (b) { me.data = new Uint8Array(b); me.ok = true; emit(); } else again(me); }).catch(() => again(me));
   }
   return w.data;
 }
+// the timeline's Refresh button: everything fetched again
+export function clearAssetCaches() { sprites.clear(); waves.clear(); emit(); }
 
 export const CLIP_COLORS = {
   video: '#4f7cff', audio: '#25b38a', image: '#9a6bff', text: '#f0a63a', solid: '#ff6fae', sequence: '#2fb5c9', adjust: '#8d93a3',

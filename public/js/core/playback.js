@@ -545,6 +545,20 @@ export class PlaybackEngine {
     this.invalidate();
   }
 
+  // Every file opened again (the timeline's Refresh button): all elements and images let go, the previews' last
+  // urls and the failed-file counts forgotten; the next frame opens what it needs afresh.
+  reopenMedia() {
+    for (const [pool, byClip] of [[this.videos, this.clipVideo], [this.audios, this.clipAudio]]) {
+      for (const e of pool.values()) this.release(e);
+      pool.clear();
+      byClip.clear();
+    }
+    this.images.clear();
+    this.lastOk.clear();
+    this.retries?.clear();
+    this.invalidate();
+  }
+
   dispose() {
     this.suspend();
   }

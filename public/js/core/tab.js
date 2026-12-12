@@ -7,6 +7,17 @@ import { PlaybackEngine } from './playback.js';
 import { notify } from './notify.js';
 import { resolveOverlaps } from './ops.js';
 
+// Media statuses from a project load and from the server's messages, newest of each kept (server/media.js counts
+// every change in v). A load answered slowly (a busy server) carries the statuses from when it was made: those that
+// changed meanwhile came as messages, and taking the load's copy would put them back to "still being read", which
+// left those files silent with no waveform until the project was opened again.
+const newer = (a, b) => ((b?.v || 0) >= (a?.v || 0) ? b : a);
+export function mergeStatuses(cur, loaded) {
+  const out = { ...loaded };
+  for (const [id, st] of Object.entries(cur || {})) if (id in out) out[id] = newer(st, out[id]);
+  return out;
+}
+
 const UI_KEYS = ['mode', 'sequenceId', 'pps', 'scrollX', 'claudeOpen', 'snap', 'linked', 'viewerZoom', 'quality', 'safeArea', 'openFolders', 'rulers', 'showGuides', 'guides', 'exportDir', 'platformSafe', 'graph', 'graphMode', 'graphBox'];
 
 export class Tab {
@@ -98,7 +109,7 @@ export class Tab {
       const r = await get(`/api/p/${this.projectId}`);
       this.store.set({
         status: 'ready', dir: r.dir, doc: r.doc, rev: r.rev, reviews: r.reviews, reviewsRev: r.reviewsRev,
-        mediaStatus: r.mediaStatus || {}, projectError: r.error, reviewsError: r.reviewsError,
+        mediaStatus: mergeStatuses(this.store.get().mediaStatus, r.mediaStatus || {}), projectError: r.error, reviewsError: r.reviewsError,
         warnings: r.warnings || [], terminal: r.terminal, chat: r.chat, fonts: r.fonts || [], prerender: r.prerender || null,
         chatLinks: r.chatLinks || {}, chatFresh: r.chatFresh || [], chatsLive: r.chatsLive || [],
       });
@@ -114,7 +125,7 @@ export class Tab {
   async refresh() {
     const r = await get(`/api/p/${this.projectId}`);
     if (this.saving || this.dragStart) return;
-    this.store.set({ doc: r.doc, rev: r.rev, mediaStatus: r.mediaStatus || {}, warnings: r.warnings || [] });
+    this.store.set({ doc: r.doc, rev: r.rev, mediaStatus: mergeStatuses(this.store.get().mediaStatus, r.mediaStatus || {}), warnings: r.warnings || [] });
     this.engine.invalidate();
   }
 
@@ -144,7 +155,7 @@ export class Tab {
         return;
       case 'reviewsError': this.store.set({ reviewsError: msg.error }); return;
       case 'mediaStatus':
-        this.store.set((s) => ({ ...s, mediaStatus: { ...s.mediaStatus, [msg.mediaId]: msg.status } }));
+        this.store.set((s) => ({ ...s, mediaStatus: { ...s.mediaStatus, [msg.mediaId]: newer(s.mediaStatus[msg.mediaId], msg.status) } }));
         this.engine.invalidate(600);
         return;
       case 'prerender': this.store.set({ prerender: { enabled: msg.enabled, quality: msg.quality, paused: msg.paused, held: msg.held, on: msg.on || [], sequences: msg.sequences } }); return;
@@ -386,6 +397,26 @@ export class Tab {
     } catch (err) {
       if (!quiet) notify(`Couldn't reload footage: ${err.message}`, 'error');
     } finally { this._reloading = false; }
+  }
+
+  // The timeline's Refresh button: everything about the media loaded again, without reopening the project. The
+  // server looks at the files again, the editor takes every file's status afresh, the timeline's waveforms and
+  // thumbnails are fetched again and the player opens its files again.
+  async refreshMedia() {
+    if (this._refreshing) return;
+    this._refreshing = true;
+    try {
+      await post(`/api/p/${this.projectId}/media/refresh`, { quick: true });
+      const r = await get(`/api/p/${this.projectId}`);
+      this.store.set({ mediaStatus: mergeStatuses(this.store.get().mediaStatus, r.mediaStatus || {}) });
+      (await import('../ui/timeline-draw.js')).clearAssetCaches();
+      this.engine.reopenMedia();
+      const st = this.store.get().mediaStatus;
+      const bad = (this.doc?.media || []).filter((m) => st[m.id]?.exists === false || st[m.id]?.error).length;
+      notify(bad ? `Timeline refreshed. ${bad} file${bad > 1 ? 's are' : ' is'} missing or can't be read` : 'Timeline refreshed: media, waveforms and thumbnails loaded again', bad ? 'error' : 'success');
+    } catch (err) {
+      notify(`Couldn't refresh: ${err.message}`, 'error');
+    } finally { this._refreshing = false; }
   }
 
   // anything offline? check again when the window comes back to the front, and every few seconds meanwhile

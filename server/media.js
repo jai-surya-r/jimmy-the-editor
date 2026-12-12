@@ -51,6 +51,8 @@ class Queue {
   active = new Set();
 }
 
+let statusVersion = Date.now(); // grows with every status change (starting from now, so it keeps growing across restarts)
+
 export class MediaService {
   constructor({ onStatus, emitAll = () => {}, projectName = () => '' }) {
     this.onStatus = onStatus; // (projectId, mediaId, status) => void
@@ -97,7 +99,8 @@ export class MediaService {
     const prev = m.get(mediaId);
     // nothing new (a file that is still offline, looked at again): no message, so nothing downstream re-plans
     if (prev && Object.keys(patch).every((k) => sameValue(prev[k], patch[k]))) return prev;
-    const next = { ...(prev || {}), ...patch };
+    // v: which status is newer, for the editor (a project loaded while statuses changed keeps the newest of each)
+    const next = { ...(prev || {}), ...patch, v: (statusVersion = statusVersion + 1) };
     m.set(mediaId, next);
     this.onStatus(projectId, mediaId, next);
     if (next.key && (next.proxy === 'running' || next.proxy === 'ready' || next.proxy === 'error') && ('proxy' in patch || 'proxyProgress' in patch)) this.shareProxy(projectId, mediaId, next);
