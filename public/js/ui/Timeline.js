@@ -28,6 +28,7 @@ import { motionClips, askConvertToAE, hasAfterEffects } from './aeconvert.js';
 import { AudioMeter } from './AudioMeter.js';
 import { noteWheel } from '../core/perf.js';
 import { ClipLine, lineDown, propsFor, propLabel, shownProp, showProp } from './cliplines.js';
+import { TimecodeJump } from './tcjump.js';
 
 export const HEAD_W = 176;
 const TRACK_H = { video: 62, audio: 54 };
@@ -917,7 +918,7 @@ export function Timeline({ tab }) {
       pps=${pps} minPps=${minPps} maxPps=${maxPps} setPps=${setPps} fitZoom=${fitZoom} />
     <div class="tl-body" ref=${bodyRef}>
       <div class="tl-ruler-row">
-        <div class="tl-corner"><${TimecodeReadout} tab=${tab} fps=${fps} /></div>
+        <div class="tl-corner"><${TimecodeJump} tab=${tab} seq=${seq} class="tc tc-small" title="Playhead" /></div>
         <canvas class="tl-ruler" ref=${rulerRef} onPointerDown=${onRulerDown} onContextMenu=${onRulerContext}></canvas>
       </div>
       <div class=${`tl-tracks ${toolCursor(tool) ? 'has-tool-cursor' : ''}`} ref=${tracksRef} onPointerDown=${onLanesDown} onContextMenu=${onLanesContext}
@@ -960,11 +961,6 @@ export function Timeline({ tab }) {
 }
 
 // ---------------------------------------------------------------- pieces
-
-function TimecodeReadout({ tab, fps }) {
-  const t = useStore(tab.time, (s) => s.t);
-  return html`<span class="tc tc-small">${timecode(t, fps)}</span>`;
-}
 
 function Tools({ tab, tool }) {
   useStore(keymap, (s) => s); // the shortcut hints follow the keyboard layout

@@ -9,6 +9,7 @@ import { onLutLoaded } from '../core/lut.js';
 import { onFontsChanged, useProjectFontsIn } from '../core/fonts.js';
 import { timecode, sequenceDuration, isVisualClip, clamp, snapTime } from '../core/model.js';
 import { useMonitorZoom, useZoomWheel, useFollow, MonitorRuler, ZoomBar } from './monitorbar.js';
+import { TimecodeJump } from './tcjump.js';
 import { setPropAt, linkedIds } from '../core/ops.js';
 import { GuidesOverlay, GuideButtons } from './Guides.js';
 import { LiveMotionLayers } from './motion.js';
@@ -493,7 +494,7 @@ function Transport({ tab, seq }) {
   const dur = sequenceDuration(seq);
   const eng = tab.engine;
   return html`<div class="transport">
-    <div class="tc tc-current" title="Current time">${timecode(t, seq.fps)}</div>
+    <${TimecodeJump} tab=${tab} seq=${seq} />
     <div class="transport-buttons">
       <${IconButton} icon="toStart" title="Go to start" kbd=${shortcutLabel('play.start')} onClick=${() => eng.seek(0)} />
       <${IconButton} icon="prev" title="Previous frame" kbd=${shortcutLabel('play.prevFrame')} onClick=${() => eng.step(-1)} />

@@ -435,6 +435,10 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .tc { font-family: var(--mono); font-size: 13px; font-weight: 500; letter-spacing: 0.02em; white-space: nowrap; }
 .tc-current { color: var(--accent-2); }
 .tc-dur { color: var(--muted); }
+.tc-jump { cursor: text; border-radius: 4px; padding: 1px 4px; margin: -1px -4px; }
+.tc-jump:hover { background: var(--accent-soft); }
+.tc-jump-input { width: 11ch; box-sizing: content-box; padding: 1px 4px; margin: -2px -5px; border: 1px solid var(--accent); border-radius: 4px; background: var(--bg); outline: none; }
+.tc-jump-input.is-bad { border-color: var(--danger, #e5484d); }
 .tc-small { font-size: 11.5px; color: var(--accent-2); font-family: var(--mono); }
 .play-btn { width: 38px; height: 38px; border-radius: 50%; border: 0; background: var(--text); color: var(--bg); display: grid; place-items: center; cursor: pointer; margin: 0 6px; transition: transform .1s, background .1s; }
 .play-btn:hover { transform: scale(1.05); }

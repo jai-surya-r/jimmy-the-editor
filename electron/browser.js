@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WebContentsView, session } from 'electron';
 import { createAdblock, YOUTUBE_SKIP } from './adblock.js';
+import { makeChromeLike } from './chromelike.js';
 
 const PARTITION = 'persist:jimmy-browser';
 const HOME = 'https://www.google.com/';
@@ -116,6 +117,8 @@ export function createBrowser({ getWin, onState }) {
     ses = session.fromPartition(PARTITION);
     // an ordinary Chrome, as far as sites can tell (some refuse sign-in to "embedded" browsers that name themselves)
     ses.setUserAgent(ses.getUserAgent().replace(/\s(Electron|Jimmy[\w-]*|jimmy[\w-]*|claude-edit)\/\S+/g, ''));
+    // and Chrome's client hints, navigator.userAgentData and window.chrome (Google's sign-in checks them)
+    makeChromeLike(ses);
     // no camera, microphone, location or notifications; copying to the clipboard and full screen are fine
     ses.setPermissionRequestHandler((_w, perm, cb) => cb(['clipboard-sanitized-write', 'fullscreen'].includes(perm)));
     adblock.attach(ses);

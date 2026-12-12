@@ -100,6 +100,17 @@ try {
   r = await vedit('scroll', 'down', '2');
   ok(/now at [1-9]\d* of/.test(r.text), `scroll (${r.text.trim()})`);
 
+  // the page sees an ordinary Google Chrome (Google's sign-in refuses browsers that don't look like one)
+  const tabPage = (await (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`)).json()).find((t) => t.type === 'page' && t.url.startsWith(SITE));
+  const seen = await new Promise((res) => {
+    const ws = new WebSocket(tabPage.webSocketDebuggerUrl);
+    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { awaitPromise: true, returnByValue: true, expression: `(async () => { const f = document.createElement('iframe'); document.body.appendChild(f); const d = navigator.userAgentData; const h = await d.getHighEntropyValues(['fullVersionList']); const r = { ua: navigator.userAgent, brands: d.brands.map((b) => b.brand), full: h.fullVersionList.map((b) => b.brand), frame: f.contentWindow.navigator.userAgentData.brands.map((b) => b.brand), chrome: Object.keys(window.chrome || {}), tag: String(d) }; f.remove(); return r; })()` } }));
+    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id === 1) { ws.close(); res(m.result?.result?.value || m); } };
+    ws.onerror = () => res(null);
+  });
+  ok(seen && !/Electron|Jimmy|claude-edit/i.test(seen.ua) && seen.brands.includes('Google Chrome') && seen.full.includes('Google Chrome') && seen.frame.includes('Google Chrome') && ['app', 'csi', 'loadTimes'].every((k) => seen.chrome.includes(k)) && seen.tag === '[object NavigatorUAData]',
+    `pages, and frames they make, see Google Chrome (${JSON.stringify(seen)})`);
+
   r = await vedit('save', img, '--name', 'browser-test-pic');
   const file = (r.text.match(/to (.+\.png)\s*$/) || [])[1];
   if (file) saved.push(file);
