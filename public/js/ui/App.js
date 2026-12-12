@@ -22,6 +22,7 @@ import { commandOf, shortcutLabel } from './keymap.js';
 import { MotionMode } from './MotionMode.js';
 import { BrowserMode, hasBrowser, listenBrowserShow } from './BrowserMode.js';
 import { startAutoFix } from './autofix.js';
+import { RemoteButton } from './phone.js';
 
 export function App() {
   const tabs = useStore(app, (s) => s.tabs);
@@ -102,6 +103,7 @@ function TopBar({ tabs, activeId, tab }) {
     <div class="topbar-right">
       ${!connected ? html`<span class="conn-badge" title="Reconnecting to the Jimmy server…"><span class="spinner spinner-xs"></span>Offline</span>` : null}
       ${tab?.projectId ? html`<${TabControls} tab=${tab} />` : null}
+      <${RemoteButton} />
       <${ActivityButton} />
       <${IconButton} icon="keyboard" title="Keyboard shortcuts" kbd=${shortcutLabel('app.shortcuts')} onClick=${() => openShortcuts()} />
       <${IconButton} icon="sliders" title="Settings" onClick=${() => openDialog(SettingsDialog, {})} />

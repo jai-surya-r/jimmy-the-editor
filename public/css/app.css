@@ -1689,3 +1689,11 @@ mark.hl { background: rgba(245, 196, 81, 0.38); color: inherit; border-radius: 3
 .phone-pair-text code { word-break: break-all; }
 .phone-code { font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: 1px; color: var(--text); }
 .phone-pair-actions { display: flex; align-items: center; gap: 8px; }
+.remote-btn { gap: 5px; }
+.remote-btn.is-on { background: color-mix(in srgb, var(--ok, #3ecf8e) 18%, transparent); color: var(--ok, #3ecf8e); }
+.remote-btn .remote-label { font-size: 12px; font-weight: 600; }
+.phone-duet { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.phone-duet.is-open { display: block; padding: 10px; border-radius: 8px; background: var(--hover); }
+.phone-copy { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.phone-copy > span { width: 88px; flex: none; color: var(--text-2); font-size: 12px; }
+.phone-copy code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }

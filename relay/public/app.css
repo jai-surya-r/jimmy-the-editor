@@ -56,3 +56,17 @@ main { padding: 0 14px 40px; max-width: 640px; margin: 0 auto; }
 .msg .body { color: #d0d0d6; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg .meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
 .empty { padding: 30px 8px; text-align: center; }
+.status.remote { color: var(--ok); }
+.status .link { padding: 0; font-size: 13px; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip { appearance: none; border: 1px solid var(--line); background: #1d1d22; color: var(--text); border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 13px; }
+.chip.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip.ghost { background: none; color: var(--muted); }
+.chip:disabled { opacity: .5; }
+.state { margin-top: 6px; font-size: 12px; color: var(--ok); }
+.state.wait { color: var(--warn); }
+.state.bad { color: var(--bad); }
+.compose { margin-top: 8px; }
+.compose textarea { resize: vertical; min-height: 70px; }
+.compose-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: #26262c; color: var(--text); padding: 10px 16px; border-radius: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.5); max-width: 90vw; font-size: 14px; z-index: 5; }

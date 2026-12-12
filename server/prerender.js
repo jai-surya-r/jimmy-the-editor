@@ -271,7 +271,7 @@ export class PrerenderManager {
   async checkCap() {
     const maxGB = Number(this.cfg().maxGB);
     if (!(maxGB > 0)) return;
-    const layouts = (await this.projects.list()).map((p) => layoutFor(p.dir));
+    const layouts = (await this.projects.list({ all: true })).map((p) => layoutFor(p.dir));
     const r = await enforceCap(layouts, maxGB * 1024 ** 3);
     if (!r.removed) return;
     console.log(`[prerender] chunk cache over ${maxGB} GB: removed the ${r.removed} least recently used chunks`);

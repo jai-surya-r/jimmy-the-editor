@@ -92,9 +92,10 @@ try {
   console.log('Jimmy');
   const bad = await api('POST', '/api/phone/check', { relay: `http://127.0.0.1:${PORT}` }).catch((e) => ({ error: e.message }));
   ok(/isn't a Jimmy relay|answered/i.test(bad.error || ''), `another address is not taken for a relay (${bad.error})`);
-  await api('PUT', '/api/phone', { relay: `${relay.url}/`, setupKey: relay.setupKey, when: 'away', events: { exports: true, chatDone: true, ask: true } });
+  await api('PUT', '/api/phone', { relay: `${relay.url}/`, setupKey: relay.setupKey, events: { exports: true, chatDone: true, ask: true } });
   let st = await api('GET', '/api/phone');
   ok(st.relay === relay.url && st.hasSetupKey && !('setupKey' in st), 'relay saved (the setup key is never sent back to the page)');
+  ok(st.remote === false && st.ready === false, 'remote control is off to begin with');
   const work = await api('POST', '/api/phone/pair', { account: ACC_WORK });
   ok(work.code && work.url === `${relay.url}/?pair=${work.code}` && /^<svg/.test(work.qr || ''), 'Pair a phone: a code, its link and a QR code');
   const wPhone = await R('/api/pair', { method: 'POST', body: { code: work.code, name: 'Work phone' } });
@@ -106,7 +107,8 @@ try {
   ok((await api('POST', '/api/phone/phones', { account: ACC_WORK })).phones?.[0]?.name === 'Work phone', 'the dialog sees the paired phone');
   const test = await api('POST', '/api/phone/test', { account: ACC_WORK });
   ok(test.pushed === 1, 'Send a test reaches the phone');
-  const msgs = async (auth) => (await R('/api/phone/messages?after=0', { auth })).messages || [];
+  const box = async (auth) => R('/api/phone/messages?after=0', { auth });
+  const msgs = async (auth) => (await box(auth)).messages || [];
   ok((await msgs(wAuth)).some((m) => m.kind === 'test'), '…and the test message is in its list');
 
   const { id: pWork } = await api('POST', '/api/projects/open', { path: workDir });
@@ -114,62 +116,99 @@ try {
   await api('POST', `/api/p/${pWork}/account`, { configDir: ACC_WORK });
   await api('POST', `/api/p/${pHome}/account`, { configDir: ACC_HOME });
   const exportOf = (id) => api('POST', `/api/p/${id}/render`, { sequenceId: 's1', quality: 'draft', wait: true });
+  const command = (auth, body) => R('/api/phone/commands', { method: 'POST', auth, body });
+  const cmdOf = async (auth, id) => (await box(auth)).commands?.find((c) => c.id === id);
+  const settled = (auth, id) => until(async () => { const c = await cmdOf(auth, id); return c && ['done', 'failed', 'dropped'].includes(c.status) && c; }, 20000);
 
-  // nobody has clicked in an editor window: away
+  // remote control off: nothing goes to the relay at all (counted in the local relay's request log)
+  const deskCalls = () => (fs.readFileSync(path.join(WORK, 'relay.log'), 'utf8').match(/\[wrangler:info\] \w+ \/api\/desk/g) || []).length;
+  const calls0 = deskCalls();
+  const n0 = (await msgs(wAuth)).length;
   let job = (await exportOf(pWork)).job;
   ok(job?.status === 'done', `an export of the work project (${job?.status} ${job?.error || ''})`);
+  await sleep(10000); // more than one command poll and the export message
+  ok((await msgs(wAuth)).length === n0 && deskCalls() === calls0, `remote control off: no message, and Jimmy never calls the relay (${deskCalls() - calls0} calls)`);
+  ok((await command(wAuth, { type: 'send', pid: pWork, text: 'x' })).status === 409, '…and the phone can send no commands');
+
+  // on (the top bar button)
+  const on = await api('POST', '/api/phone/remote', { on: true });
+  ok(on.remote === true && on.ready === true, 'remote control on');
+  ok(await until(async () => (await box(wAuth)).remote === true), '…the phone sees it on');
+  job = (await exportOf(pWork)).job;
   let m = await until(async () => (await msgs(wAuth)).find((x) => x.kind === 'done'));
-  ok(m && m.title === 'Export finished: Main (draft)' && m.project === 'Phone work project' && /^Took \d+ s · /.test(m.body), `…the work phone gets "Export finished" (${m?.title} · ${m?.body})`);
+  ok(m && m.title === 'Export finished: Main (draft)' && m.project === 'Phone work project' && m.pid === pWork && /^Took \d+ s · /.test(m.body) && !m.read, `…the work phone gets "Export finished" (${m?.title} · ${m?.body})`);
   ok(!(await msgs(hAuth)).some((x) => x.kind === 'done'), "…the personal phone doesn't");
   const jobHome = (await exportOf(pHome)).job;
   const homeMsgs = await until(async () => { const l = await msgs(hAuth); return l.some((x) => x.kind === 'done' && x.project === 'Phone personal project') && l; });
-  ok(!!homeMsgs, `the personal project goes to the personal phone (${jobHome?.status} ${jobHome?.error || ''} ${JSON.stringify((homeMsgs || await msgs(hAuth)).map((x) => x.title))})`);
-
-  // at the computer: a click in an editor window → nothing goes while "Only while I'm away"
-  const sock = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
-  await new Promise((r, j) => { sock.once('open', r); sock.once('error', j); });
-  sock.send(JSON.stringify({ type: 'activity', input: true }));
-  await sleep(300);
-  const before = (await msgs(wAuth)).length;
-  await exportOf(pWork);
-  await sleep(1500);
-  ok((await msgs(wAuth)).length === before, 'while you work in Jimmy, an export sends nothing');
-  await api('PUT', '/api/phone', { when: 'always' });
-  await exportOf(pWork);
-  ok(await until(async () => (await msgs(wAuth)).length === before + 1), '"Always": it does');
+  ok(!!homeMsgs, `the personal project goes to the personal phone (${jobHome?.status} ${jobHome?.error || ''})`);
+  await R('/api/phone/read', { method: 'POST', auth: wAuth, body: { ids: [m.id] } });
+  ok((await msgs(wAuth)).find((x) => x.id === m.id)?.read === true, 'Mark as read');
   await api('PUT', '/api/phone', { events: { exports: false } });
+  const n1 = (await msgs(wAuth)).length;
   await exportOf(pWork);
   await sleep(1500);
-  ok((await msgs(wAuth)).length === before + 1, 'exports switched off: nothing');
+  ok((await msgs(wAuth)).length === n1, 'exports switched off: nothing');
   await api('PUT', '/api/phone', { events: { exports: true } });
 
-  // Claude (the stand-in): a reply that ended, a permission, a question
-  const n0 = (await msgs(wAuth)).length;
+  // Claude (the stand-in): a reply that ended, then the phone sends it on to Claude
   await api('POST', `/api/p/${pWork}/chat/start`, { mode: 'new' });
   await sleep(800);
   await api('POST', `/api/p/${pWork}/chat/send`, { text: 'hello there' });
-  await sleep(2000);
-  ok((await msgs(wAuth)).length === n0, '"Always": a reply under a minute sends nothing');
-  await api('PUT', '/api/phone', { when: 'away', awayMin: 1 });
-  sock.close();
-  // away: the last click was a moment ago, so wait out the minute
-  console.log('  (waiting a minute to be away)');
-  await sleep(61000);
-  await api('POST', `/api/p/${pWork}/chat/send`, { text: 'hello again' });
   m = await until(async () => (await msgs(wAuth)).find((x) => x.kind === 'chat'));
-  ok(m && /^Claude finished: hello there/.test(m.title) && m.body === 'Hello.', `away: Claude finished, with its reply (${m?.title} · ${m?.body})`);
+  ok(m && /^Claude finished: hello there/.test(m.title) && m.body === 'Hello.' && m.pid === pWork, `Claude finished, with its reply (${m?.title} · ${m?.body})`);
+  let c = await settled(wAuth, (await command(wAuth, { type: 'send', mid: m.id, text: 'Now trim the end' })).id);
+  ok(c?.status === 'done' && c.src === 'phone', `Send to Claude: Jimmy picks it up and sends it (${c?.status} ${c?.result || ''})`);
+  ok((await msgs(wAuth)).find((x) => x.id === m.id)?.state === 'Sent to Claude', '…the message says so');
+  const m2 = await until(async () => (await msgs(wAuth)).filter((x) => x.kind === 'chat')[1]);
+  ok(m2 && m2.body === 'Hello.', `…and Claude worked on it (${m2?.title} · ${m2?.body})`);
+  c = await settled(wAuth, (await command(wAuth, { type: 'send', pid: pHome, text: 'not yours' })).id);
+  ok(c?.status === 'failed' && /another Claude account/.test(c.result), `a project of another account can't be reached through this mailbox (${c?.result})`);
+
+  // a permission: Allow from the phone
   await api('POST', `/api/p/${pWork}/chat/send`, { text: 'ask permission please' });
   m = await until(async () => (await msgs(wAuth)).find((x) => x.kind === 'ask'));
-  ok(m && /^Claude needs you: /.test(m.title) && m.body === 'Wants to run: vedit render --final', `Claude needs you: the permission it asks for (${m?.body})`);
+  ok(m && /^Claude needs you: /.test(m.title) && m.body === 'Wants to run: vedit render --final' && m.ref?.rid, `Claude needs you: the permission it asks for (${m?.body})`);
+  c = await settled(wAuth, (await command(wAuth, { type: 'allow', mid: m.id })).id);
+  ok(c?.status === 'done' && (await msgs(wAuth)).find((x) => x.id === m.id)?.state === 'Allowed', `Allow from the phone answers it (${c?.status} ${c?.result})`);
+  ok((await command(wAuth, { type: 'deny', mid: m.id })).status === 409, '…and it can only be answered once');
+  await sleep(1500);
   await api('POST', `/api/p/${pWork}/chat/stop`);
   await sleep(500);
+  // a question: answered with one of its options
   await api('POST', `/api/p/${pWork}/chat/start`, { mode: 'new' });
   await sleep(800);
   await api('POST', `/api/p/${pWork}/chat/send`, { text: 'a question for you' });
   m = await until(async () => (await msgs(wAuth)).filter((x) => x.kind === 'ask')[1]);
-  ok(m && m.body === 'Which take should open the reel?', `…and the question it asks (${m?.body})`);
+  ok(m && m.body === 'Which take should open the reel?' && m.ref?.options?.length > 0, `…and the question it asks, with its options (${m?.body} · ${m?.ref?.options})`);
+  c = await settled(wAuth, (await command(wAuth, { type: 'answer', mid: m.id, text: m.ref?.options?.[0] })).id);
+  ok(c?.status === 'done' && /^Answered: /.test((await msgs(wAuth)).find((x) => x.id === m.id)?.state || ''), `an answer from the phone (${c?.result})`);
   await api('POST', `/api/p/${pWork}/chat/stop`);
   ok(!(await msgs(hAuth)).some((x) => x.kind === 'chat' || x.kind === 'ask'), "the work project's chat never reaches the personal phone");
+
+  // Claude Duet: the relay as a custom connector (MCP over HTTP)
+  const con = await api('POST', '/api/phone/connector', { account: ACC_WORK });
+  ok(con.url === `${relay.url}/mcp` && /^Bearer [a-f0-9]+\.[a-f0-9]{64}$/.test(con.header), 'Connect Claude Duet: a URL and an Authorization header');
+  const rpc = (method, params, header = con.header, url = con.url) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(header ? { authorization: header } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }).then(async (r) => ({ status: r.status, ...(await r.json().catch(() => ({}))) }));
+  ok((await rpc('initialize', {}, 'Bearer 00000000.0000000000000000')).status === 401, '…a wrong key is refused');
+  const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+  ok(init.result?.serverInfo?.name === 'jimmy' && init.result.protocolVersion === '2025-06-18' && init.result.capabilities?.tools, 'MCP initialize');
+  const tools = (await rpc('tools/list', {})).result?.tools?.map((t) => t.name) || [];
+  ok(['jimmy_status', 'jimmy_messages', 'jimmy_tell_claude', 'jimmy_answer', 'jimmy_mark_read'].every((n) => tools.includes(n)), `MCP tools (${tools.join(', ')})`);
+  const txt = (r) => r.result?.content?.[0]?.text || r.error?.message || '';
+  const status = txt(await rpc('tools/call', { name: 'jimmy_status', arguments: {} }));
+  ok(/Remote control: on/.test(status) && /Phone work project/.test(status) && !/Phone personal project/.test(status), `jimmy_status: on, with this account's projects only (${status.replace(/\n/g, ' | ')})`);
+  ok((await rpc('initialize', {}, null, con.urlWithKey)).result?.serverInfo, '…the URL with the key works too');
+  const all = txt(await rpc('tools/call', { name: 'jimmy_messages', arguments: { unread_only: false } }));
+  ok(/Export finished: Main \(draft\)/.test(all) && /Claude needs you/.test(all), 'jimmy_messages lists the messages');
+  const nope = await rpc('tools/call', { name: 'jimmy_tell_claude', arguments: { project: 'Phone personal project', instruction: 'x' } });
+  ok(nope.result?.isError && /No project called/.test(txt(nope)), "jimmy_tell_claude can't name another account's project");
+  const chatsBefore = (await msgs(wAuth)).filter((x) => x.kind === 'chat').length;
+  const told = txt(await rpc('tools/call', { name: 'jimmy_tell_claude', arguments: { project: 'work project', instruction: 'Hello from Duet' } }));
+  const duetCmd = Number(/command #(\d+)/.exec(told)?.[1]);
+  c = await settled(wAuth, duetCmd);
+  ok(c?.status === 'done' && c.src === 'duet', `jimmy_tell_claude: Claude in Jimmy gets it (${told.slice(0, 60)}… ${c?.status} ${c?.result || ''})`);
+  ok(await until(async () => (await msgs(wAuth)).filter((x) => x.kind === 'chat').length > chatsBefore, 15000), '…and its reply comes back as a message');
+  await api('POST', `/api/p/${pWork}/chat/stop`);
 
   // the relay can't be reached: messages wait and go when it can
   await relay.pause();
@@ -184,13 +223,40 @@ try {
   st = await until(async () => { const s = await api('GET', '/api/phone'); return s.queued === 0 && s; }, 70000);
   ok(st?.queued === 0 && (await msgs(wAuth)).filter((x) => x.kind === 'done').length === doneBefore + 1, `back online: it goes by itself (after ${Math.round((Date.now() - t0) / 1000)} s)`);
 
+  // "Turn off" from the phone; then off means off
+  c = await settled(wAuth, (await command(wAuth, { type: 'remote-off' })).id);
+  ok(c?.status === 'done' && (await api('GET', '/api/phone/remote')).remote === false && (await box(wAuth)).remote === false, `the phone can turn remote control off (${c?.status})`);
+  await sleep(1000);
+  const calls1 = deskCalls();
+  const n2 = (await msgs(wAuth)).length;
+  await exportOf(pWork);
+  await sleep(10000);
+  ok((await msgs(wAuth)).length === n2 && deskCalls() === calls1, `…after which Jimmy sends nothing and asks nothing (${deskCalls() - calls1} calls)`);
+  ok(txt(await rpc('tools/call', { name: 'jimmy_tell_claude', arguments: { project: 'work project', instruction: 'x' } })).match(/Remote control is off/), "…and Claude Duet can't send it work");
+
+  // on by itself while away, off again at the next click
+  await api('PUT', '/api/phone', { autoAway: true, awayMin: 1 });
+  const sock = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+  await new Promise((r, j) => { sock.once('open', r); sock.once('error', j); });
+  sock.send(JSON.stringify({ type: 'activity', input: true }));
+  await sleep(1000);
+  ok((await api('GET', '/api/phone/remote')).remote === false, 'auto: still off while you work in Jimmy');
+  console.log('  (waiting a minute to be away)');
+  const autoOn = await until(async () => { const r = await api('GET', '/api/phone/remote'); return r.remote && r; }, 90000);
+  ok(autoOn?.remote && autoOn.auto, 'away a minute: it turns itself on');
+  sock.send(JSON.stringify({ type: 'activity', input: true }));
+  ok(await until(async () => (await api('GET', '/api/phone/remote')).remote === false, 25000), '…and off again when you are back');
+  sock.close();
+  await api('PUT', '/api/phone', { autoAway: false });
+  await api('POST', '/api/phone/remote', { on: true });
+
   // ------------------------------------------------------------------ the phone app (headless Chrome/Edge)
   console.log('phone app');
   browser = await launchBrowser({ name: 'phone' });
   const page = await browser.newPage();
   const code = (await api('POST', '/api/phone/pair', { account: ACC_WORK })).code;
   await page.go(`${relay.url}/?pair=${code}`);
-  ok(await page.until('document.querySelector(".status") && /Jimmy/.test(document.querySelector(".status").textContent)'), 'a pairing link pairs the phone app by itself');
+  ok(await page.until('document.querySelector(".status") && /Remote control is on/.test(document.querySelector(".status").textContent)'), 'a pairing link pairs the phone app by itself (remote control shows as on)');
   ok(await page.until('[...document.querySelectorAll(".msg .title")].some((e) => e.textContent === "Export finished: Main (draft)")'), "…and shows the account's messages");
   ok(await page.eval('location.search === ""'), '…the code is taken off the address');
   ok(await page.eval('!!document.querySelector("[data-act=notif]")'), '"Turn on notifications" is offered');
@@ -203,7 +269,18 @@ try {
   await page.send('ServiceWorker.deliverPushMessage', { origin: `${relay.url}/`, registrationId: reg.registrationId, data: '' });
   const shown = await page.until('navigator.serviceWorker.ready.then((r) => r.getNotifications()).then((n) => n.map((x) => x.title).join("|"))', 10000);
   ok(/Test message from Jimmy/.test(shown || ''), `a push shows the new message as a notification (${shown})`);
-  ok(await page.until('[...document.querySelectorAll(".msg .title")].filter((e) => e.textContent === "Test message from Jimmy").length >= 2', 20000), '…and the list picks it up');
+  ok(await page.until('[...document.querySelectorAll(".msg .title")].filter((e) => e.textContent === "Test message from Jimmy").length >= 2', 3000), '…and the open app shows it at once');
+  // the buttons under a message: Mark as read, and Send to Claude (with what to do)
+  const unreadBtns = await page.eval('document.querySelectorAll(".msg.new [data-act=read]").length');
+  await page.eval('document.querySelector(".msg.new [data-act=read]").click()');
+  ok(unreadBtns > 0 && await page.until(`document.querySelectorAll(".msg.new [data-act=read]").length === ${unreadBtns - 1}`), 'Mark as read');
+  await page.eval('[...document.querySelectorAll(".msg")].find((e) => /Export finished/.test(e.textContent)).querySelector("[data-act=compose]").click()');
+  await page.until('!!document.getElementById("draft")');
+  await page.eval('document.getElementById("draft").value = "Make a final export"; document.querySelector("form.compose button.primary").click(); true');
+  ok(await page.until('/Sent to Claude in Jimmy/.test(document.querySelector(".toast")?.textContent || "")'), 'Send to Claude from the app');
+  const pc = await until(async () => { const l = (await box(wAuth)).commands || []; const x = l.find((y) => y.text === 'Make a final export'); return x && ['done', 'failed'].includes(x.status) && x; }, 20000);
+  ok(pc?.status === 'done', `…Jimmy gets it (${pc?.status} ${pc?.result || ''})`);
+  await api('POST', `/api/p/${pWork}/chat/stop`);
   // iPhone in Safari: add to the Home Screen first
   const ios = await browser.newPage();
   await ios.send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1' });

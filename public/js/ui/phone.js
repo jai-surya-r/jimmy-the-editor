@@ -1,9 +1,11 @@
-// Settings › Phone: messages from Jimmy to your phone (an export finished or failed, Claude finished a task or needs
-// you), through your own relay (relay/ in the repository: a free Cloudflare Worker you deploy once). Each Claude
-// account has its own mailbox, so a phone paired with one account only gets that account's projects.
-import { html, Modal, Button, Icon, Toggle, Segmented } from './common.js';
+// Remote control (the phone button on the top bar, and Settings › Phone): messages from Jimmy to your phone (an export
+// finished or failed, Claude finished a task or needs you), and from the phone back to Claude, through your own relay
+// (relay/ in the repository: a free Cloudflare Worker you deploy once). Off: Jimmy doesn't talk to the relay at all.
+// Each Claude account has its own mailbox, so a phone paired with one account only gets that account's projects. Claude
+// Duet can use the same mailbox as a custom connector.
+import { html, Modal, Button, Icon, IconButton, Toggle } from './common.js';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { get, post, put } from '../core/api.js';
+import { get, post, put, socket } from '../core/api.js';
 import { openDialog, notify } from '../core/notify.js';
 
 const ago = (t) => {
@@ -52,6 +54,43 @@ function Pairing({ account, before, onDone, onCancel }) {
   </div>`;
 }
 
+const copy = (text, what) => { navigator.clipboard?.writeText(text); notify(`${what} copied`, 'success'); };
+
+// Claude Duet: the relay as a custom connector for this account (Claude › Customize › Connectors › Add custom connector)
+function Connector({ account, onChange }) {
+  const [c, setC] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const make = async (fresh) => {
+    setBusy(true); setError('');
+    try { setC(await post('/api/phone/connector', { account: account.dir, fresh })); onChange?.(); } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  const remove = async () => {
+    setBusy(true); setError('');
+    try { await post('/api/phone/connector/remove', { account: account.dir }); setC(null); onChange?.(); } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  if (!c) {
+    return html`<div class="phone-duet">
+      ${error ? html`<div class="error-box">${error}</div>` : null}
+      <${Button} icon="link" disabled=${busy} onClick=${() => make(false)}>${account.connector ? 'Show the Claude Duet connector' : 'Connect Claude Duet'}</${Button}>
+      <span class="muted">${account.connector ? 'Connected' : 'Claude Duet reads these messages and can hand Claude in Jimmy a task.'}</span>
+    </div>`;
+  }
+  return html`<div class="phone-duet is-open">
+    ${error ? html`<div class="error-box">${error}</div>` : null}
+    <div class="dialog-hint">In Claude (the account you use with Duet): <b>Customize › Connectors › + › Add custom connector</b>. Name it Jimmy, paste the URL, and under the advanced settings add the request header below (no sign-in needed). Duet can read the messages any time; it can only tell Jimmy to do something while remote control is on.</div>
+    <div class="phone-copy"><span>URL</span><code>${c.url}</code><${IconButton} icon="copy" title="Copy" onClick=${() => copy(c.url, 'URL')} /></div>
+    <div class="phone-copy"><span>Header</span><code>Authorization: ${c.header.replace(/(Bearer \S{8})\S+/, '$1…')}</code><${IconButton} icon="copy" title="Copy the header value (Bearer …)" onClick=${() => copy(c.header, 'Header value')} /></div>
+    <div class="dialog-hint">If headers can't be added, use this URL instead (the key is in it, so keep it private):</div>
+    <div class="phone-copy"><span>URL with key</span><code>${c.urlWithKey.replace(/(\/mcp\/\S{14})\S+/, '$1…')}</code><${IconButton} icon="copy" title="Copy" onClick=${() => copy(c.urlWithKey, 'URL')} /></div>
+    <div class="phone-pair-actions">
+      <${Button} kind="ghost" icon="refresh" disabled=${busy} title="The old key stops working" onClick=${() => make(true)}>New key</${Button}>
+      <${Button} kind="ghost" disabled=${busy} title="The connector stops working" onClick=${remove}>Disconnect</${Button}>
+      <${Button} kind="ghost" onClick=${() => setC(null)}>Hide</${Button}>
+    </div>
+  </div>`;
+}
+
 export function PhoneDialog({ close, onBack }) {
   const [st, setSt] = useState(null);
   const [relay, setRelay] = useState('');
@@ -93,7 +132,7 @@ export function PhoneDialog({ close, onBack }) {
   return html`<${Modal} title="Phone" onClose=${done} width=${600} class="phone-dialog"
     footer=${html`<div class="dialog-hint">${st?.queued ? `${st.queued} message${st.queued > 1 ? 's' : ''} waiting for the relay` : ''}</div><div class="spacer"></div><${Button} kind="primary" onClick=${done}>${onBack ? 'Back to Settings' : 'Done'}</${Button}>`}>
     <div class="form">
-      <div class="dialog-hint">Jimmy sends a message to your phone when an export finishes or fails, when Claude finishes a task, and when Claude needs you. The messages go through your own relay (a small free service on your Cloudflare account) to Jimmy's phone app, which you add to the phone's home screen. Nothing on this computer is opened to the internet, and no other app is needed.</div>
+      <div class="dialog-hint">While remote control is on, Jimmy sends a message to your phone when an export finishes or fails, when Claude finishes a task, and when Claude needs you, and from the phone you can send a message on to Claude (with what to do) or answer it. Everything goes through your own relay (a small free service on your Cloudflare account) to Jimmy's phone app, which you add to the phone's home screen. Nothing on this computer is opened to the internet. While it is off, Jimmy doesn't talk to the relay at all.</div>
       ${error ? html`<div class="error-box">${error}</div>` : null}
       <div class="field"><span>Relay</span>
         <input class="input" placeholder="https://jimmy-relay.<your name>.workers.dev" value=${relay} onInput=${(e) => setRelay(e.target.value)} onKeyDown=${(e) => e.stopPropagation()} />
@@ -101,13 +140,14 @@ export function PhoneDialog({ close, onBack }) {
           <input class="input" type="password" autocomplete="off" placeholder=${st?.hasSetupKey ? 'Setup key saved (paste a new one to change it)' : 'Setup key'} value=${setupKey} onInput=${(e) => setSetupKey(e.target.value)} onKeyDown=${(e) => e.stopPropagation()} />
           <${Button} icon="check" disabled=${busy === 'relay' || (relay.trim().replace(/\/+$/, '') === (st?.relay || '') && !setupKey.trim())} onClick=${saveRelay}>${busy === 'relay' ? 'Checking…' : 'Save'}</${Button}>
         </div>
-        <div class="dialog-hint">Set it up once: <code>npx wrangler login</code>, then <code>node relay/deploy.mjs</code> in Jimmy's folder (see relay/README.md). It writes the address and the setup key to a text file to paste here. The free Cloudflare plan is plenty (about 4,000 requests a day for 100 messages, of 100,000).</div>
+        <div class="dialog-hint">Set it up once: <code>npx wrangler login</code>, then <code>node relay/deploy.mjs</code> in Jimmy's folder (see relay/README.md). It writes the address and the setup key to a text file to paste here. The free Cloudflare plan is plenty: while remote control is on, Jimmy asks for the phone's commands every 8 seconds (about 11,000 requests a day per paired account if it stays on all day, of the 100,000 the free plan allows).</div>
       </div>
       ${st ? html`
-      <label class="field"><span>When</span>
-        <${Segmented} value=${st.when} onChange=${(v) => change({ when: v })} options=${[{ value: 'away', label: `Only while I'm away` }, { value: 'always', label: 'Always' }]} />
-      </label>
-      <div class="dialog-hint">${st.when === 'away' ? `Away: no click or key in Jimmy for ${st.awayMin} minutes. While you work in Jimmy, nothing goes to the phone.` : 'Every message goes to the phone, even while you work in Jimmy (Claude replies only when they took a minute or more).'}</div>
+      <div class="field"><span>Remote control</span>
+        <${Toggle} checked=${st.remote} onChange=${(v) => change({ remote: v })} label=${st.remote ? (st.auto ? 'On (turned itself on while you were away)' : 'On') : 'Off'} />
+        <${Toggle} checked=${st.autoAway} onChange=${(v) => change({ autoAway: v })} label=${`Turn on by itself after ${st.awayMin} minutes away from Jimmy (and off when I'm back)`} />
+        <div class="dialog-hint">Also on the top bar: the phone button. Away means no click or key in Jimmy.</div>
+      </div>
       <div class="field"><span>What</span>
         <${Toggle} checked=${ev.exports} onChange=${(v) => change({ events: { exports: v } })} label="An export finished or failed" />
         <${Toggle} checked=${ev.chatDone} onChange=${(v) => change({ events: { chatDone: v } })} label="Claude finished a task (with the start of its reply)" />
@@ -130,6 +170,7 @@ export function PhoneDialog({ close, onBack }) {
           </div>`)}
           ${a.paired && !a.phones.length && pairing !== a.key ? html`<div class="muted phone-row">No phone paired yet.${' '}
             <button class="link-btn" title="Delete this account's mailbox on the relay" onClick=${() => act(`forget-${a.key}`, () => post('/api/phone/forget', { account: a.dir }))}>Forget the mailbox</button></div>` : null}
+          ${ready && !a.missing ? html`<${Connector} account=${a} onChange=${() => load(false)} />` : null}
           ${pairing === a.key ? html`<${Pairing} account=${a} before=${a.phones.map((p) => p.id)} onCancel=${() => { setPairing(null); load(false); }}
             onDone=${(p) => { setPairing(null); notify(`${p.name} paired with ${a.label}`, 'success'); load(false); }} />` : null}
         </div>`)}
@@ -139,3 +180,26 @@ export function PhoneDialog({ close, onBack }) {
 }
 
 export const openPhone = (onBack) => openDialog(PhoneDialog, { onBack });
+
+// The top bar's phone button: remote control on or off (set up first: it opens Settings › Phone)
+export function RemoteButton() {
+  const [st, setSt] = useState(null);
+  useEffect(() => {
+    get('/api/phone/remote').then(setSt).catch(() => {});
+    return socket.on((m) => { if (m.type === 'remote') setSt({ remote: m.remote, auto: m.auto, ready: m.ready }); });
+  }, []);
+  if (!st) return null;
+  const toggle = async () => {
+    if (!st.ready) { openPhone(); return; }
+    try {
+      const r = await post('/api/phone/remote', { on: !st.remote });
+      setSt(r);
+      notify(r.remote ? 'Remote control on: messages go to your phone, and it can send Claude work' : 'Remote control off: nothing goes to or comes from the phone', r.remote ? 'success' : 'info');
+    } catch (e) { notify(e.message, 'error'); }
+  };
+  const title = !st.ready ? 'Remote control: set up your phone (Settings › Phone)'
+    : st.remote ? `Remote control is on${st.auto ? ' (turned itself on while you were away)' : ''}: messages go to your phone and it can send Claude work. Click to turn it off.`
+    : 'Remote control is off: click to handle Jimmy from your phone';
+  return html`<button class="icon-btn remote-btn ${st.remote ? 'is-on' : ''}" title=${title} onClick=${toggle}
+    onContextMenu=${(e) => { e.preventDefault(); openPhone(); }}><${Icon} name="phone" size=${15} />${st.remote ? html`<span class="remote-label">Remote</span>` : null}</button>`;
+}

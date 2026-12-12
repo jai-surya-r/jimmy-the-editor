@@ -8,15 +8,21 @@ import {
   normalizeProject, serializeProject, stringifyCompact, normalizeReviews,
   makeProject, makeReviews, deepClone,
 } from '../public/js/core/model.js';
-import { projectIdFor, writeFileAtomic, sanitizeFolderName, readJsonSafe, readJson, toPosix, exists, sha1 } from './util.js';
+import { DATA_DIR, projectIdFor, writeFileAtomic, sanitizeFolderName, readJsonSafe, readJson, toPosix, exists, sha1 } from './util.js';
 import { getConfig, updateConfig } from './config.js';
 import { ensureClaudeMd } from './claudemd.js';
 import { layoutFor, adoptLegacyFiles, warmLayout } from './layout.js';
 import { keepNames, resetNames } from './clipnames.js';
 import { watchSnapshots, unwatchSnapshots, beforeChatEdit } from './snapshots.js';
 import { followTimeline } from './followtimeline.js';
+import { cacheRoot } from './cachedir.js';
 
 // A project folder directly inside the projects folder (those are found by listing it; any other is kept in `recent`).
+const LIST_FILE = path.join(DATA_DIR, 'project-list.json');
+const SCAN_EVERY_MS = 20000;
+const PROJECT_WAIT_MS = 4000; // a project folder that doesn't answer in this long (a NAS asleep) is looked at next time
+// p, or `fallback` if it takes longer than ms
+const within = (p, ms, fallback) => new Promise((resolve) => { const t = setTimeout(() => resolve(fallback), ms); p.then((v) => { clearTimeout(t); resolve(v); }, () => { clearTimeout(t); resolve(fallback); }); });
 const inRoot = (dir, projectsRoot) => projectIdFor(path.dirname(dir)) === projectIdFor(projectsRoot);
 
 function collectIds(doc) {
@@ -373,41 +379,109 @@ export class ProjectManager {
     this.emitFn(handle.id, msg);
   }
 
-  async list() {
-    const cfg = getConfig();
-    const dirs = [];
-    const hidden = new Set(cfg.hiddenProjects || []);
-    try {
-      for (const ent of await fsp.readdir(cfg.projectsRoot, { withFileTypes: true })) {
-        if (!ent.isDirectory()) continue;
-        const dir = path.join(cfg.projectsRoot, ent.name);
-        if (hidden.has(projectIdFor(dir))) continue; // taken off the list by hand
-        if (await exists(path.join(dir, 'project.json'))) dirs.push(dir);
-      }
-    } catch { /* root missing */ }
-    for (const r of cfg.recent || []) {
-      if (!dirs.some((d) => projectIdFor(d) === projectIdFor(r)) && (await exists(path.join(r, 'project.json')))) dirs.push(r);
+  // The projects: those in the projects folder and those opened from elsewhere (`recent`). Reading every project.json
+  // took seconds on a NAS, so the list is kept in <data>/project-list.json and answered from there at once; a scan
+  // in the background (at most every 20 s) picks up changes and tells open Home pages (onListChanged).
+  // Home shows only the projects in the cache folder (Settings › Cache folder), those worked on on this computer
+  // lately, unless `all` (Settings › Storage, the cache cap and finding a project by id use every one).
+  async list({ all = false } = {}) {
+    this.loadList();
+    const now = Date.now();
+    if (!this.scanning && now - (this.scannedAt || 0) > SCAN_EVERY_MS) {
+      this.scanning = this.scan().catch((err) => console.warn('[projects] list:', err.message)).finally(() => { this.scanning = null; this.scannedAt = Date.now(); });
     }
-    // each project's folders, read side by side without holding the app (the cache cap check asks for them all)
-    await Promise.all(dirs.map((d) => warmLayout(d).catch(() => {})));
+    // nothing saved yet (the first start): the scan is waited for, up to a few seconds
+    if (this.scanning) await within(this.scanning, this.known.size ? 250 : 8000);
+    const cfg = getConfig();
+    const hidden = new Set(cfg.hiddenProjects || []);
+    const root = cacheRoot();
     const out = [];
-    for (const dir of dirs) {
-      const id = projectIdFor(dir);
-      this.index.set(id, dir);
+    for (const [id, p] of this.known) {
+      if (hidden.has(id)) continue;
+      this.index.set(id, p.dir);
       const h = this.handles.get(id);
-      const raw = h?.doc || (await readJson(path.join(dir, 'project.json'), {}));
-      let mtime = null;
-      try { mtime = (await fsp.stat(path.join(dir, 'project.json'))).mtime.toISOString(); } catch { /* ignore */ }
+      if (!all && root && !h && !fs.existsSync(path.join(root, 'projects', id))) continue; // not in the cache
+      const doc = h?.doc;
       out.push({
-        id, dir, name: raw?.name || path.basename(dir), ip: raw?.ip || null,
-        updatedAt: raw?.updatedAt || mtime,
-        sequences: Array.isArray(raw?.sequences) ? raw.sequences.length : 0,
-        media: Array.isArray(raw?.media) ? raw.media.length : 0,
-        external: !inRoot(dir, cfg.projectsRoot),
+        id, dir: p.dir, name: doc?.name || p.name || path.basename(p.dir), ip: (doc ? doc.ip : p.ip) || null,
+        updatedAt: doc?.updatedAt || p.updatedAt,
+        sequences: doc ? doc.sequences?.length || 0 : p.sequences || 0,
+        media: doc ? doc.media?.length || 0 : p.media || 0,
+        external: !inRoot(p.dir, cfg.projectsRoot),
       });
     }
     out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
     return out;
+  }
+
+  loadList() {
+    if (this.known) return;
+    this.known = new Map();
+    const saved = readJsonSafe(LIST_FILE, null);
+    for (const p of Array.isArray(saved?.projects) ? saved.projects : []) if (p?.dir) this.known.set(projectIdFor(p.dir), p);
+  }
+
+  saveList() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      writeFileAtomic(LIST_FILE, JSON.stringify({ projects: [...this.known.values()] })).catch((err) => console.warn('[projects] list:', err.message));
+    }, 300);
+    this.saveTimer.unref?.();
+  }
+
+  // one project's entry, from its project.json (only read again when its time or size changed)
+  async summarize(dir) {
+    const file = path.join(dir, 'project.json');
+    const st = await within(fsp.stat(file).catch((err) => (err.code === 'ENOENT' || err.code === 'ENOTDIR' ? 'gone' : null)), PROJECT_WAIT_MS, null);
+    if (st === 'gone') return 'gone';
+    const id = projectIdFor(dir);
+    const old = this.known.get(id);
+    if (!st) return old || null; // can't be reached now (a NAS asleep): kept as it was
+    if (old && old.mtimeMs === st.mtimeMs && old.size === st.size) return old;
+    const raw = await within(readJson(file, null), PROJECT_WAIT_MS, null);
+    if (!raw) return old || null;
+    return {
+      dir, name: raw.name || path.basename(dir), ip: raw.ip || null, updatedAt: raw.updatedAt || st.mtime.toISOString(),
+      sequences: Array.isArray(raw.sequences) ? raw.sequences.length : 0, media: Array.isArray(raw.media) ? raw.media.length : 0,
+      mtimeMs: st.mtimeMs, size: st.size,
+    };
+  }
+
+  // look at the folders again: every project side by side, each given a few seconds at most
+  async scan() {
+    const cfg = getConfig();
+    const dirs = new Map(); // id → dir
+    const names = await within(fsp.readdir(cfg.projectsRoot, { withFileTypes: true }).catch(() => []), PROJECT_WAIT_MS, null);
+    if (names) for (const ent of names) if (ent.isDirectory()) { const dir = path.join(cfg.projectsRoot, ent.name); dirs.set(projectIdFor(dir), dir); }
+    for (const r of cfg.recent || []) if (!dirs.has(projectIdFor(r))) dirs.set(projectIdFor(r), r);
+    // the projects folder couldn't be read: its projects already known stay
+    if (!names) for (const [id, p] of this.known) if (inRoot(p.dir, cfg.projectsRoot)) dirs.set(id, p.dir);
+    let changed = false;
+    const found = new Set();
+    await Promise.all([...dirs].map(async ([id, dir]) => {
+      const p = await this.summarize(dir).catch(() => null);
+      if (p === 'gone' || !p) return;
+      found.add(id);
+      if (this.known.get(id) !== p) { this.known.set(id, p); changed = true; }
+    }));
+    for (const id of [...this.known.keys()]) if (!found.has(id)) { this.known.delete(id); changed = true; }
+    if (changed) { this.saveList(); this.onListChanged?.(); }
+    // each project's folders, read side by side in the background (the cache cap check asks for them all)
+    for (const dir of dirs.values()) warmLayout(dir).catch(() => {});
+  }
+
+  // a project opened (or made): on the list now, and in the cache (so Home keeps showing it)
+  remember(h) {
+    this.loadList();
+    const doc = h.doc || {};
+    const old = this.known.get(h.id);
+    this.known.set(h.id, {
+      ...old, dir: h.dir, name: doc.name || path.basename(h.dir), ip: doc.ip || null, updatedAt: doc.updatedAt || old?.updatedAt || new Date().toISOString(),
+      sequences: doc.sequences?.length || 0, media: doc.media?.length || 0,
+    });
+    this.saveList();
+    const root = cacheRoot();
+    if (root) fsp.mkdir(path.join(root, 'projects', h.id), { recursive: true }).catch(() => {});
   }
 
   async create(name, location, { template = null, ip = null } = {}) {
@@ -439,7 +513,9 @@ export class ProjectManager {
     }
     if ((cfg.hiddenProjects || []).includes(id)) await updateConfig({ hiddenProjects: cfg.hiddenProjects.filter((x) => x !== id) });
     this.index.set(id, dir);
-    return this.get(id);
+    const h = await this.get(id);
+    this.remember(h); // (also when it was open already: taken off the list, then opened again)
+    return h;
   }
 
   // Take a project off the Home list; its folder is never touched. One in the projects folder is remembered as
@@ -450,6 +526,7 @@ export class ProjectManager {
     const patch = { recent: (cfg.recent || []).filter((r) => projectIdFor(r) !== id) };
     if (dir && inRoot(dir, cfg.projectsRoot)) patch.hiddenProjects = [...new Set([...(cfg.hiddenProjects || []), id])];
     await updateConfig(patch);
+    if (this.known?.delete(id)) this.saveList();
   }
 
   // Stop watching a project (before its folder is deleted).
@@ -459,8 +536,17 @@ export class ProjectManager {
     this.index.delete(id);
   }
 
+  // a project not on the saved list yet (a folder just added): the folders are looked at again, waited for
+  async lookFor(id) {
+    await this.list({ all: true });
+    if (this.index.has(id)) return;
+    if (!this.scanning) { this.scannedAt = 0; await this.list({ all: true }); }
+    await this.scanning;
+    await this.list({ all: true });
+  }
+
   async dirFor(id) {
-    if (!this.index.has(id)) await this.list();
+    if (!this.index.has(id)) await this.lookFor(id);
     return this.index.get(id) || null;
   }
 
@@ -469,7 +555,7 @@ export class ProjectManager {
     if (existing) { await existing.loading; return existing; }
     let dir = this.index.get(id);
     if (!dir) {
-      await this.list();
+      await this.lookFor(id);
       dir = this.index.get(id);
       // another request for the same project may have opened it while the list was read
       const opened = this.handles.get(id);
@@ -483,6 +569,7 @@ export class ProjectManager {
     this.handles.set(id, h);
     h.loading = h.load();
     try { await h.loading; } catch (err) { this.handles.delete(id); throw err; }
+    this.remember(h);
     return h;
   }
 

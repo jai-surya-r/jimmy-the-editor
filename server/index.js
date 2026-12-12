@@ -23,7 +23,7 @@ import { agentStatus, installAgent, installJob, makeGlobal, startCodexLogin, cod
 import { aeCall, aeLive } from './aehost.js';
 import { missingMedia, relinkMedia } from './relink.js';
 import { listAccounts, addProfile, removeProfile, startLogin, getLogin, sendLoginCode, cancelLogin, cancelAllLogins, signOut } from './accounts.js';
-import { initPhone, phoneState, setPhone, checkRelay, pairPhone, phonesOf, removePhone, forgetBox, testPhone, phoneNotify, phoneConfig } from './phone.js';
+import { initPhone, phoneState, setPhone, setRemote, remoteState, checkRelay, pairPhone, phonesOf, removePhone, forgetBox, testPhone, phoneNotify, connectorFor, removeConnector, accountKey } from './phone.js';
 import { MotionService, MOTION_CDNS, injectRuntime, decodeCfg, readConfigBlock, mergedParams, runtimeFile } from './motion.js';
 import { parseCodeValues, parseCssVars, applyCodeValues } from './motionparse.js';
 import { listKits, createKit, addKitFile, removeKitFile, kitPath, kitLaunch } from './kits.js';
@@ -113,8 +113,14 @@ prerender = new PrerenderManager({
 });
 // one budget for motion graphics, exports, pre-rendering and preview files; it backs off under pressure
 budget.start();
-// messages to the phone go only while you're away from Jimmy (Settings › Phone), measured by the last click or key
-initPhone({ lastInput: () => budget.lastInput });
+// remote control (the phone button on the top bar, Settings › Phone): messages to the phone and commands from it; it
+// can turn itself on while you're away from Jimmy, measured by the last click or key
+initPhone({
+  lastInput: () => budget.lastInput,
+  onCommand: (cmd, key) => phoneCommand(cmd, key),
+  projectsOf: async (key) => (await projects.list({ all: true })).filter((p) => accountKey(accountFor(p.id)) === key).slice(0, 60).map((p) => ({ id: p.id, name: p.name })),
+  onChange: (state) => emitAll({ type: 'remote', ...state }),
+});
 // the performance recorder (perflog.js): freezes and what was running, in <data>/logs
 perflog.activity = () => {
   const chunks = renders.workers.filter((w) => w.task?.kind === 'chunk');
@@ -172,7 +178,7 @@ renders.onFinished = (job) => {
   if (job.opts?.quiet || (job.kind !== 'video' && job.kind !== 'audio') || job.status === 'canceled') return;
   const secs = Math.round(((job.finishedAt || Date.now()) - job.createdAt) / 1000);
   const took = secs >= 60 ? `${Math.floor(secs / 60)} min ${secs % 60} s` : `${secs} s`;
-  phoneNotify({ account: accountFor(job.projectId), event: 'exports', project: projectName(job.projectId),
+  phoneNotify({ account: accountFor(job.projectId), event: 'exports', project: projectName(job.projectId), pid: job.projectId,
     kind: job.status === 'done' ? 'done' : 'failed', title: `${job.status === 'done' ? 'Export finished' : 'Export failed'}: ${job.label}`,
     body: job.status === 'done' ? `Took ${took}${job.output ? ` · ${path.basename(job.output)}` : ''}` : String(job.error || 'Unknown error').slice(0, 300) });
 };
@@ -182,6 +188,7 @@ function projectsChanged() {
   clearTimeout(projectsTimer);
   projectsTimer = setTimeout(() => emitAll({ type: 'projects' }), 150);
 }
+projects.onListChanged = projectsChanged; // the background scan of the project folders found a change
 
 // Pre-rendering gives way to the person at the keyboard: it pauses while any editor window is playing
 // or scrubbing, and (if set) while the machine runs on battery.
@@ -210,7 +217,8 @@ function accountFor(id) {
   return getConfig().claudeConfigDir || process.env.CLAUDE_CONFIG_DIR || null;
 }
 // A Claude chat needs the person (a question or a permission) or ended a reply: a message to the phone paired with the
-// account the chat runs on (Settings › Phone). With "Always" (not only while away), replies under a minute aren't sent.
+// account the chat runs on (while remote control is on). The message carries what the phone needs to answer it or to
+// send it on to that chat.
 const projectName = (id) => { const h = projects.handles.get(id); return h ? h.doc?.name || path.basename(h.dir) : ''; };
 function chatToPhone(s, kind, info) {
   if (s.agent === 'codex') return;
@@ -220,12 +228,55 @@ function chatToPhone(s, kind, info) {
     const inp = info.input || {};
     const question = info.tool === 'AskUserQuestion' ? inp.questions?.[0]?.question : '';
     const what = question || info.description || (inp.command ? `Wants to run: ${String(inp.command).slice(0, 200)}` : inp.file_path ? `Wants to use ${info.tool} on ${path.basename(String(inp.file_path))}` : `Wants to use ${info.tool}`);
-    phoneNotify({ account, event: 'ask', kind: 'ask', project, title: `Claude needs you: ${info.title}`, body: what });
+    const options = info.tool === 'AskUserQuestion' ? (inp.questions?.[0]?.options || []).map((o) => String(o.label || '')).filter(Boolean).slice(0, 6) : [];
+    phoneNotify({ account, event: 'ask', kind: 'ask', project, pid: s.projectId, ref: { rid: info.rid, tool: info.tool, sessionId: s.sessionId || null, options }, title: `Claude needs you: ${info.title}`, body: what });
     return;
   }
-  if (kind === 'done' && phoneConfig().when === 'always' && (info.durationMs || 0) < 60000) return;
-  phoneNotify({ account, event: 'chatDone', kind: kind === 'error' ? 'failed' : 'chat', project,
+  phoneNotify({ account, event: 'chatDone', kind: kind === 'error' ? 'failed' : 'chat', project, pid: s.projectId, ref: { sessionId: s.sessionId || null },
     title: `${kind === 'error' ? 'Claude stopped with an error' : 'Claude finished'}: ${info.title}`, body: String(info.text || '').slice(0, 400) });
+}
+// A command from the phone or Claude Duet (server/phone.js), for a project of the account whose mailbox it came
+// through: send something to the project's Claude (the chat the message came from, else the project's chat, started if
+// needed), or answer what Claude asked. → { ok, result, state }
+async function phoneCommand(cmd, key) {
+  const h = cmd.pid && await projects.get(cmd.pid).catch(() => null);
+  if (!h) return { ok: false, result: 'That project was not found in Jimmy' };
+  const id = h.id;
+  if (accountKey(accountFor(id)) !== key) return { ok: false, result: 'That project uses another Claude account' };
+  const ref = cmd.message?.ref || {};
+  if (cmd.type === 'send') {
+    const about = cmd.message ? `${cmd.message.title}${cmd.message.body ? `\n${cmd.message.body}` : ''}` : '';
+    const text = cmd.text && about ? `${cmd.text}\n\n(About this message from Jimmy: ${about})`
+      : cmd.text || `Please take this over (sent from my phone):\n\n${about}`;
+    const kit = await kitLaunch(h.doc?.ip).catch(() => null);
+    let s = null;
+    if (ref.sessionId && agentFor(id) !== 'codex' && !(chats.info(id).running && chats.info(id).sessionId === ref.sessionId)) {
+      s = chats.find(id, ref.sessionId) || chats.startBackground(id, h.dir, { sessionId: ref.sessionId, configDir: accountFor(id), kit });
+    }
+    if (!s) {
+      if (!chats.info(id).running) chats.start(id, h.dir, { mode: 'continue', configDir: accountFor(id), kit, agent: agentFor(id) });
+      s = chats.sessions.get(id);
+    }
+    if (!s?.running) return { ok: false, result: "Claude couldn't be started for that project" };
+    if (s.busy || s.compacting || s.afterCompact) return { ok: false, result: 'Claude is still working on that project: send it again when it finishes' };
+    if (!chats.sendTo(s, text)) return { ok: false, result: 'Nothing to send' };
+    chats.emitLive(id);
+    return { ok: true, result: 'Sent to Claude', state: 'Sent to Claude' };
+  }
+  if (cmd.type === 'allow' || cmd.type === 'deny' || cmd.type === 'answer') {
+    const found = ref.rid && chats.pendingAsk(id, ref.rid);
+    if (!found) return { ok: false, result: 'Already answered at the computer (or that chat ended)', state: 'Answered at the computer' };
+    if (cmd.type === 'deny') { chats.respond(id, ref.rid, { behavior: 'deny', message: cmd.text ? `The user denied this from their phone: ${cmd.text}` : 'The user denied this from their phone.' }); return { ok: true, result: 'Denied', state: 'Denied' }; }
+    if (cmd.type === 'answer') {
+      const input = found.req.input || {};
+      const answers = Object.fromEntries((input.questions || []).slice(0, 1).map((q) => [q.question, cmd.text]));
+      chats.respond(id, ref.rid, { behavior: 'allow', updatedInput: { ...input, answers } });
+      return { ok: true, result: 'Answered', state: `Answered: ${String(cmd.text).slice(0, 40)}` };
+    }
+    chats.respond(id, ref.rid, { behavior: 'allow' });
+    return { ok: true, result: 'Allowed', state: 'Allowed' };
+  }
+  return { ok: false, result: 'Unknown command' };
 }
 async function setProjectAccount(id, dir) {
   await updateConfig({ projectAccounts: { ...(getConfig().projectAccounts || {}), [id]: dir || null } });
@@ -468,6 +519,11 @@ route('POST', '/api/phone/phones', async (req) => ({ phones: await phonesOf((awa
 route('POST', '/api/phone/test', async (req) => testPhone((await readJsonBody(req)).account || null));
 route('POST', '/api/phone/remove', async (req) => { const b = await readJsonBody(req); return { phones: await removePhone(b.account || null, b.phoneId) }; });
 route('POST', '/api/phone/forget', async (req) => { await forgetBox((await readJsonBody(req)).account || null); return phoneState(); });
+route('GET', '/api/phone/remote', async () => remoteState());
+route('POST', '/api/phone/remote', async (req) => setRemote(!!(await readJsonBody(req)).on));
+// the Claude Duet connector of an account: { url, header, urlWithKey }; fresh: a new key; remove: no connector
+route('POST', '/api/phone/connector', async (req) => { const b = await readJsonBody(req); return connectorFor(b.account || null, { fresh: !!b.fresh }); });
+route('POST', '/api/phone/connector/remove', async (req) => { await removeConnector((await readJsonBody(req)).account || null); return phoneState(); });
 
 route('GET', '/api/projects', async () => ({ projects: await projects.list() }));
 route('POST', '/api/projects', async (req) => {
@@ -497,7 +553,7 @@ route('DELETE', '/api/projects/:id', async (_req, { id }) => { await projects.fo
 
 // Settings › Storage: what the app has cached, per project and app-wide, and clearing it.
 route('GET', '/api/storage', async () => {
-  const list = await projects.list();
+  const list = await projects.list({ all: true });
   const out = [];
   for (const p of list) out.push({ id: p.id, name: p.name, dir: p.dir, ...(await projectUsage(p.dir)) });
   return { projects: out, app: await appUsage() };

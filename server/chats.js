@@ -622,7 +622,7 @@ export class ChatManager {
         s.pending.set(m.request_id, req);
         this.push(s, req);
         if (!this.shown(s)) this.notice(s, 'ask');
-        try { this.onEvent(s, 'ask', { title: this.chatTitle(s), tool: req.tool, input: req.input, description: req.description }); } catch (err) { console.warn('[chats] event:', err.message); }
+        try { this.onEvent(s, 'ask', { title: this.chatTitle(s), tool: req.tool, input: req.input, description: req.description, rid: m.request_id }); } catch (err) { console.warn('[chats] event:', err.message); }
       } else {
         this.write(s, { type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'Not supported' } });
       }
@@ -878,17 +878,24 @@ export class ChatManager {
     return true;
   }
 
-  // answer a permission card: { behavior: 'allow'|'deny', updatedInput?, always?, message? }
+  // a question or permission still waiting for an answer, in any chat of the project (shown or in the background)
+  pendingAsk(projectId, id) {
+    const s = [this.sessions.get(projectId), ...(this.background.get(projectId) || [])].find((x) => x?.running && x.pending?.has(id));
+    return s ? { s, req: s.pending.get(id) } : null;
+  }
+
+  // answer a permission card: { behavior: 'allow'|'deny', updatedInput?, always?, message? } → answered?
   respond(projectId, id, r) {
-    const s = this.sessions.get(projectId);
+    const s = this.sessions.get(projectId)?.pending.has(id) ? this.sessions.get(projectId) : this.pendingAsk(projectId, id)?.s;
     const req = s?.pending.get(id);
-    if (!req) return;
+    if (!req) return false;
     s.pending.delete(id);
     const response = r.behavior === 'allow'
       ? { behavior: 'allow', updatedInput: r.updatedInput || req.input, ...(r.always && req.suggestions?.length ? { updatedPermissions: req.suggestions } : {}) }
       : { behavior: 'deny', message: r.message || 'The user denied this action.', ...(r.interrupt ? { interrupt: true } : {}) };
     this.write(s, { type: 'control_response', response: { subtype: 'success', request_id: id, response } });
     this.push(s, { type: 'permission-answer', id, behavior: r.behavior, always: !!r.always });
+    return true;
   }
 
   control(projectId, request) {

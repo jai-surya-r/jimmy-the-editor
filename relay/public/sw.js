@@ -20,6 +20,9 @@ async function onPush() {
     } catch (err) { /* offline: the generic notification below */ }
   }
   await jimmyStore.set('notified', notified);
+  // an open app shows the new message at once
+  const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  for (const w of wins) w.postMessage({ type: 'new' });
   const reg = self.registration;
   // every push must show something (an iPhone stops the pushes of an app that doesn't)
   if (!fresh.length) return reg.showNotification('Jimmy', { body: 'Something new: open Jimmy to see it.', tag: 'jimmy', icon: '/icon-192.png', data: {} });

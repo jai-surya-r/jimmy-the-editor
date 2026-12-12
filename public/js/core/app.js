@@ -82,8 +82,12 @@ export function closeTab(id) {
   persistTabs();
 }
 
+// Jimmy opens fresh, on Home: the last session's projects aren't opened again (that took long on a slow drive).
+// Only a reload of the same window (its sessionStorage survives one) brings its tabs back.
 export function restoreTabs() {
-  const saved = loadPref('tabs', []);
+  let again = false;
+  try { again = sessionStorage.getItem('jimmy.window') === '1'; sessionStorage.setItem('jimmy.window', '1'); } catch { /* no storage */ }
+  const saved = again ? loadPref('tabs', []) : [];
   const active = loadPref('activeTab', null);
   for (const t of saved) createTab(t.projectId, { activate: false, id: t.id });
   if (!app.get().tabs.length) newHomeTab();

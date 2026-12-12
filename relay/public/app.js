@@ -1,5 +1,6 @@
 // Jimmy on the phone: the messages Jimmy sends (an export finished or failed, Claude finished a task or needs you),
-// one list per Jimmy account this phone is paired with, and notifications when something new arrives.
+// one list per Jimmy account this phone is paired with, and notifications when something new arrives. While remote
+// control is on in Jimmy, a message can be sent on to Claude (with what to do), and Claude's questions answered.
 (function () {
   'use strict';
   var store = self.jimmyStore;
@@ -10,8 +11,9 @@
   var PUSH_OK = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 
   var S = {
-    pairings: [], active: null, boxes: {}, // boxes[mailbox] = { label, lastSeen, messages, error, gone }
-    seen: {}, pairCode: null, pairError: '', pairing: false, notif: 'unknown', notifError: '', menu: false, typed: '',
+    pairings: [], active: null, boxes: {}, // boxes[mailbox] = { label, lastSeen, remote, messages, commands, error, gone }
+    pairCode: null, pairError: '', pairing: false, notif: 'unknown', notifError: '', menu: false, typed: '',
+    compose: null, draft: '', busy: null, toast: '', // compose: id of the message whose "Send to Claude" box is open
   };
 
   // ------------------------------------------------------------------ helpers
@@ -51,8 +53,9 @@
         });
       });
   }
-  function box(id) { return S.boxes[id] || (S.boxes[id] = { messages: [], lastSeen: 0 }); }
+  function box(id) { return S.boxes[id] || (S.boxes[id] = { messages: [], commands: [], lastSeen: 0 }); }
   function cur() { return S.pairings.find(function (p) { return p.mailbox === S.active; }) || S.pairings[0] || null; }
+  function toast(t) { S.toast = t; render(); clearTimeout(toast.timer); toast.timer = setTimeout(function () { S.toast = ''; render(); }, 3500); }
 
   // ------------------------------------------------------------------ pairing
   function pairWith(code) {
@@ -111,32 +114,55 @@
     }).catch(function (e) { S.notifError = 'Notifications could not be turned on: ' + e.message; }).then(render);
   }
 
-  // ------------------------------------------------------------------ messages
+  // ------------------------------------------------------------------ messages and commands
+  var refreshing = null;
   function refresh() {
-    return Promise.all(S.pairings.map(function (p) {
+    if (refreshing) return refreshing;
+    refreshing = Promise.all(S.pairings.map(function (p) {
       var b = box(p.mailbox);
-      var after = b.messages.length ? b.messages[b.messages.length - 1].id : 0;
-      return api('/api/phone/messages?after=' + after, {}, p).then(function (r) {
-        b.label = r.label; b.lastSeen = r.desk.lastSeen; b.error = ''; b.gone = false;
-        if (r.messages.length) b.messages = b.messages.concat(r.messages).slice(-300);
+      return api('/api/phone/messages', {}, p).then(function (r) {
+        b.label = r.label; b.lastSeen = r.desk.lastSeen; b.remote = r.remote; b.error = ''; b.gone = false;
+        b.messages = r.messages; b.commands = r.commands || [];
         if (r.label && r.label !== p.label) { p.label = r.label; store.set('pairings', S.pairings); }
       }).catch(function (e) { b.error = e.message; b.gone = e.status === 401; });
-    })).then(render);
+    })).then(function () {
+      refreshing = null;
+      if (S.compose == null) render(); else renderKeepingDraft();
+      updateBadge();
+    });
+    return refreshing;
+  }
+  function updateBadge() {
+    if (!navigator.setAppBadge) return;
+    var n = 0;
+    S.pairings.forEach(function (p) { n += box(p.mailbox).messages.filter(function (m) { return !m.read; }).length; });
+    (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(function () {});
+  }
+  // after a command: look often for a while, to show how it went
+  var fastUntil = 0;
+  function soon() { fastUntil = Date.now() + 60000; }
+
+  function markRead(ids, all) {
+    var p = cur();
+    var b = box(p.mailbox);
+    b.messages.forEach(function (m) { if (all || ids.indexOf(m.id) >= 0) m.read = true; });
+    render(); updateBadge();
+    return api('/api/phone/read', { method: 'POST', body: all ? { all: true } : { ids: ids } }, p).catch(function (e) { toast(e.message); });
   }
 
-  function markSeen() {
+  function command(body, okText) {
     var p = cur();
-    if (!p || document.visibilityState !== 'visible') return;
-    var b = box(p.mailbox);
-    var last = b.messages.length ? b.messages[b.messages.length - 1].id : 0;
-    if ((S.seen[p.mailbox] || 0) >= last) return;
-    S.seen[p.mailbox] = last;
-    store.set('seen', S.seen);
-    if (navigator.clearAppBadge) navigator.clearAppBadge().catch(function () {});
+    S.busy = body.mid || 'cmd'; render();
+    return api('/api/phone/commands', { method: 'POST', body: body }, p).then(function () {
+      S.compose = null; S.draft = '';
+      toast(okText); soon();
+      return refresh();
+    }).catch(function (e) { toast(e.message); }).then(function () { S.busy = null; render(); });
   }
 
   // ------------------------------------------------------------------ screens
   var ICON = { done: '✓', failed: '✕', ask: '?', chat: '✦', test: '•', info: 'i' };
+  var CMD_LABEL = { send: 'Sent to Claude', allow: 'Allow', deny: 'Deny', answer: 'Answer', 'remote-off': 'Turn off remote control' };
 
   function welcome() {
     var code = S.pairCode;
@@ -166,49 +192,86 @@
     return '<div class="card notif">' + body + (S.notifError ? '<div class="error">' + esc(S.notifError) + '</div>' : '') + '</div>';
   }
 
+  // the buttons under one message
+  function actions(m, b) {
+    var remote = !!b.remote;
+    var busy = S.busy === m.id;
+    var out = '';
+    var ref = m.ref || {};
+    var cmds = b.commands.filter(function (c) { return c.mid === m.id; });
+    var last = cmds[0];
+    if (m.state) out += '<div class="state">✓ ' + esc(m.state) + '</div>';
+    else if (last && (last.status === 'queued' || last.status === 'taken')) out += '<div class="state wait">' + esc(CMD_LABEL[last.type] || last.type) + ': waiting for Jimmy…</div>';
+    else if (last && last.status === 'failed') out += '<div class="state bad">' + esc(last.result || 'It did not work') + '</div>';
+    else if (last && last.status === 'dropped') out += '<div class="state bad">' + esc(last.result || 'Jimmy did not pick it up') + '</div>';
+    var btns = [];
+    if (remote && m.kind === 'ask' && ref.rid && !m.state) {
+      if (ref.tool === 'AskUserQuestion') {
+        (ref.options || []).forEach(function (o, i) { btns.push('<button class="chip primary" data-act="answer" data-id="' + m.id + '" data-opt="' + i + '"' + (busy ? ' disabled' : '') + '>' + esc(o) + '</button>'); });
+      } else {
+        btns.push('<button class="chip primary" data-act="allow" data-id="' + m.id + '"' + (busy ? ' disabled' : '') + '>Allow</button>');
+        btns.push('<button class="chip" data-act="deny" data-id="' + m.id + '"' + (busy ? ' disabled' : '') + '>Deny</button>');
+      }
+    }
+    if (remote && m.pid) btns.push('<button class="chip" data-act="compose" data-id="' + m.id + '">' + (m.kind === 'ask' && ref.tool === 'AskUserQuestion' && !m.state ? 'Answer…' : 'Send to Claude…') + '</button>');
+    if (!m.read) btns.push('<button class="chip ghost" data-act="read" data-id="' + m.id + '">Mark as read</button>');
+    if (btns.length) out += '<div class="actions">' + btns.join('') + '</div>';
+    if (S.compose === m.id) {
+      var answering = m.kind === 'ask' && ref.tool === 'AskUserQuestion' && !m.state;
+      out += '<form class="compose" data-act="send" data-id="' + m.id + '"><textarea id="draft" class="input" rows="3" placeholder="' +
+        (answering ? 'Your answer' : 'What should Claude do? (optional: the message goes with it)') + '">' + esc(S.draft) + '</textarea>' +
+        '<div class="compose-row"><button type="button" class="link" data-act="cancel">Cancel</button><div class="spacer"></div>' +
+        '<button class="btn primary"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Sending…' : answering ? 'Answer' : 'Send to Claude') + '</button></div></form>';
+    }
+    return out;
+  }
+
   function main() {
     var p = cur();
     var b = box(p.mailbox);
     var tabs = S.pairings.length > 1 ? '<div class="tabs">' + S.pairings.map(function (x) {
-      var bx = box(x.mailbox);
-      var last = bx.messages.length ? bx.messages[bx.messages.length - 1].id : 0;
-      var unread = x.mailbox !== p.mailbox && last > (S.seen[x.mailbox] || 0);
+      var unread = x.mailbox !== p.mailbox && box(x.mailbox).messages.some(function (m) { return !m.read; });
       return '<button class="tab' + (x.mailbox === p.mailbox ? ' on' : '') + '" data-act="tab" data-box="' + esc(x.mailbox) + '">' + esc(x.label || 'Jimmy') + (unread ? '<i class="dot"></i>' : '') + '</button>';
     }).join('') + '</div>' : '';
-    var online = b.lastSeen && Date.now() - b.lastSeen < 7 * 60000;
+    var online = b.remote && b.lastSeen && Date.now() - b.lastSeen < 7 * 60000;
     var status = b.gone ? '<div class="status bad">This phone was removed in Jimmy. Pair it again from Settings › Phone.</div>'
       : b.error ? '<div class="status bad">Can’t reach the relay: ' + esc(b.error) + '</div>'
-      : '<div class="status"><i class="led' + (online ? ' on' : '') + '"></i>' + (online ? 'Jimmy is open on your computer' : b.lastSeen ? 'Jimmy was last online ' + esc(ago(b.lastSeen)) : 'Waiting for Jimmy…') + '</div>';
-    var seen = S.seen[p.mailbox] || 0;
+      : b.remote ? '<div class="status remote"><i class="led on"></i><span>Remote control is on' + (online ? '' : ' (Jimmy not heard from since ' + esc(ago(b.lastSeen)) + ')') + '</span><div class="spacer"></div><button class="link" data-act="remote-off">Turn off</button></div>'
+      : '<div class="status"><i class="led"></i>Remote control is off in Jimmy: messages and replies resume when it is turned on there.</div>';
     var list = b.messages.length ? b.messages.slice().reverse().map(function (m) {
-      return '<div class="msg k-' + esc(m.kind) + (m.id > seen ? ' new' : '') + '"><div class="ico">' + (ICON[m.kind] || 'i') + '</div><div class="txt">' +
+      return '<div class="msg k-' + esc(m.kind) + (m.read ? '' : ' new') + '"><div class="ico">' + (ICON[m.kind] || 'i') + '</div><div class="txt">' +
         '<div class="title">' + esc(m.title) + '</div>' +
         (m.body ? '<div class="body">' + esc(m.body) + '</div>' : '') +
-        '<div class="meta">' + (m.project ? esc(m.project) + ' · ' : '') + esc(ago(m.at)) + '</div></div></div>';
-    }).join('') : '<div class="empty muted">No messages yet. Jimmy sends one when an export finishes or fails, when Claude finishes a task, or when Claude needs you.</div>';
+        '<div class="meta">' + (m.project ? esc(m.project) + ' · ' : '') + esc(ago(m.at)) + '</div>' + actions(m, b) + '</div></div>';
+    }).join('') : '<div class="empty muted">No messages yet. While remote control is on, Jimmy sends one when an export finishes or fails, when Claude finishes a task, or when Claude needs you.</div>';
+    var unreadCount = b.messages.filter(function (m) { return !m.read; }).length;
     var menu = S.menu ? '<div class="menu-card card">' +
+      (unreadCount ? '<button class="row-btn" data-act="read-all">Mark all as read (' + unreadCount + ')</button>' : '') +
       '<button class="row-btn" data-act="add">Pair with another Jimmy account…</button>' +
       '<button class="row-btn danger" data-act="unpair">Remove this phone from "' + esc(p.label || 'Jimmy') + '"</button></div>' : '';
     return tabs + status + notifCard() + menu + '<div class="list">' + list + '</div>';
   }
 
   function render() {
-    // (an iPhone opening a pairing link in Safari is asked to add the app to the Home Screen first, paired or not)
     var paired = S.pairings.length && !S.adding && !(S.pairCode && IOS && !STANDALONE);
     var head = '<header><img src="/icon-192.png" alt=""><h1>Jimmy</h1><div class="spacer"></div>' +
       (paired ? '<button class="icon-btn" data-act="refresh" title="Refresh">⟳</button><button class="icon-btn" data-act="menu" title="More">⋯</button>'
         : S.pairings.length ? '<button class="link" data-act="back">Back</button>' : '') + '</header>';
-    var focused = document.activeElement && document.activeElement.id === 'code';
-    root.innerHTML = head + '<main>' + (paired ? main() : welcome()) + '</main>';
-    if (focused) { var el = document.getElementById('code'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
-    if (paired) setTimeout(markSeen, 1500);
+    var focused = document.activeElement && document.activeElement.id;
+    root.innerHTML = head + '<main>' + (paired ? main() : welcome()) + '</main>' + (S.toast ? '<div class="toast">' + esc(S.toast) + '</div>' : '');
+    if (focused === 'code' || focused === 'draft') { var el = document.getElementById(focused); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
   }
+  // a refresh while a reply is being typed keeps it (and the focus)
+  function renderKeepingDraft() { var d = document.getElementById('draft'); if (d) S.draft = d.value; render(); }
 
   root.addEventListener('click', function (e) {
     var t = e.target.closest('[data-act]');
-    if (!t) return;
+    if (!t || t.tagName === 'FORM') return;
     var act = t.getAttribute('data-act');
-    if (act === 'tab') { S.active = t.getAttribute('data-box'); S.menu = false; render(); }
+    var id = Number(t.getAttribute('data-id')) || null;
+    var b = cur() && box(cur().mailbox);
+    var m = id && b ? b.messages.find(function (x) { return x.id === id; }) : null;
+    if (act === 'tab') { S.active = t.getAttribute('data-box'); S.menu = false; S.compose = null; render(); refresh(); }
     else if (act === 'notif') subscribe(true);
     else if (act === 'refresh') refresh();
     else if (act === 'menu') { S.menu = !S.menu; render(); }
@@ -216,26 +279,50 @@
     else if (act === 'back') { S.adding = false; S.pairCode = null; history.replaceState(null, '', '/'); render(); }
     else if (act === 'unpair') unpair(cur());
     else if (act === 'pair-here') { var c = S.pairCode; S.pairCode = null; pairWith(c); }
+    else if (act === 'read' && m) markRead([m.id]);
+    else if (act === 'read-all') { S.menu = false; markRead([], true); }
+    else if (act === 'compose' && m) { S.compose = m.id; S.draft = ''; render(); var d = document.getElementById('draft'); if (d) d.focus(); }
+    else if (act === 'cancel') { S.compose = null; S.draft = ''; render(); }
+    else if (act === 'allow' && m) command({ type: 'allow', mid: m.id }, 'Allowed: Claude carries on');
+    else if (act === 'deny' && m) command({ type: 'deny', mid: m.id }, 'Denied');
+    else if (act === 'answer' && m) command({ type: 'answer', mid: m.id, text: (m.ref.options || [])[Number(t.getAttribute('data-opt'))] }, 'Answered');
+    else if (act === 'remote-off') { if (confirm('Turn off remote control in Jimmy? Jimmy stops sending messages and taking commands until it is turned on again at the computer.')) command({ type: 'remote-off' }, 'Remote control is being turned off'); }
   });
   root.addEventListener('submit', function (e) {
     e.preventDefault();
+    var f = e.target;
+    if (f.getAttribute('data-act') === 'send') {
+      var id = Number(f.getAttribute('data-id'));
+      var m = box(cur().mailbox).messages.find(function (x) { return x.id === id; });
+      var text = (document.getElementById('draft') || {}).value || '';
+      if (!m) return;
+      var answering = m.kind === 'ask' && m.ref && m.ref.tool === 'AskUserQuestion' && !m.state;
+      if (answering && !text.trim()) { toast('Type an answer first'); return; }
+      command(answering ? { type: 'answer', mid: m.id, text: text } : { type: 'send', mid: m.id, text: text }, answering ? 'Answered' : 'Sent to Claude in Jimmy');
+      return;
+    }
     var el = document.getElementById('code');
     S.adding = false;
     pairWith(el ? el.value : '');
   });
-  root.addEventListener('input', function (e) { if (e.target.id === 'code') S.typed = e.target.value; });
+  root.addEventListener('input', function (e) {
+    if (e.target.id === 'code') S.typed = e.target.value;
+    if (e.target.id === 'draft') S.draft = e.target.value;
+  });
 
   // ------------------------------------------------------------------ start
   function start() {
     var reg = 'serviceWorker' in navigator ? navigator.serviceWorker.register('/sw.js').catch(function () {}) : Promise.resolve();
+    // the service worker got a push (or a notification was tapped): show it now
     if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function (e) {
-      if (e.data && e.data.open && e.data.open.mailbox) { S.active = e.data.open.mailbox; refresh(); }
+      if (e.data && e.data.open && e.data.open.mailbox) S.active = e.data.open.mailbox;
+      if (S.pairings.length) refresh();
     });
+    if ('serviceWorker' in navigator && navigator.serviceWorker.startMessages) navigator.serviceWorker.startMessages();
     var hashBox = /#m=([a-f0-9]+)/.exec(location.hash);
     var code = cleanCode(new URLSearchParams(location.search).get('pair'));
-    Promise.all([store.get('pairings'), store.get('seen'), reg]).then(function (a) {
+    Promise.all([store.get('pairings'), reg]).then(function (a) {
       S.pairings = a[0] || [];
-      S.seen = a[1] || {};
       S.active = hashBox ? hashBox[1] : (S.pairings[0] && S.pairings[0].mailbox);
       return notifState();
     }).then(function () {
@@ -247,8 +334,17 @@
       // the push subscription can change (the browser renews it): give the current one to every mailbox again
       if (S.notif === 'on' && S.pairings.length) subscribe(false);
     }).catch(function (e) { root.innerHTML = '<div class="center error">Jimmy could not start: ' + esc(e.message) + '</div>'; });
-    setInterval(function () { if (document.visibilityState === 'visible' && S.pairings.length) refresh(); }, 15000);
-    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && S.pairings.length) refresh(); });
+    // every 15 s while open (every 3 s for a minute after sending something), and at once when the app comes back
+    var lastPoll = 0;
+    setInterval(function () {
+      if (document.visibilityState !== 'visible' || !S.pairings.length) return;
+      var every = Date.now() < fastUntil ? 3000 : 15000;
+      if (Date.now() - lastPoll >= every) { lastPoll = Date.now(); refresh(); }
+    }, 1000);
+    var back = function () { if (document.visibilityState === 'visible' && S.pairings.length) { lastPoll = Date.now(); refresh(); } };
+    document.addEventListener('visibilitychange', back);
+    window.addEventListener('focus', back);
+    window.addEventListener('pageshow', back);
   }
   start();
 })();
