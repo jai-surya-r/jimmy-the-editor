@@ -23,7 +23,7 @@ import { agentStatus, installAgent, installJob, makeGlobal, startCodexLogin, cod
 import { aeCall, aeLive } from './aehost.js';
 import { missingMedia, relinkMedia } from './relink.js';
 import { listAccounts, addProfile, removeProfile, startLogin, getLogin, sendLoginCode, cancelLogin, cancelAllLogins, signOut } from './accounts.js';
-import { initPhone, phoneState, setPhone, setRemote, remoteState, checkRelay, pairPhone, phonesOf, removePhone, forgetBox, testPhone, phoneNotify, connectorFor, removeConnector, accountKey } from './phone.js';
+import { initPhone, phoneState, setPhone, setRemote, remoteState, checkRelay, pairPhone, phonesOf, removePhone, forgetBox, testPhone, phoneNotify, connectorFor, removeConnector, connectorAll, removeConnectorAll, accountKey } from './phone.js';
 import { MotionService, MOTION_CDNS, injectRuntime, decodeCfg, readConfigBlock, mergedParams, runtimeFile } from './motion.js';
 import { parseCodeValues, parseCssVars, applyCodeValues } from './motionparse.js';
 import { listKits, createKit, addKitFile, removeKitFile, kitPath, kitLaunch } from './kits.js';
@@ -521,9 +521,10 @@ route('POST', '/api/phone/remove', async (req) => { const b = await readJsonBody
 route('POST', '/api/phone/forget', async (req) => { await forgetBox((await readJsonBody(req)).account || null); return phoneState(); });
 route('GET', '/api/phone/remote', async () => remoteState());
 route('POST', '/api/phone/remote', async (req) => setRemote(!!(await readJsonBody(req)).on));
-// the Claude Duet connector of an account: { url, header, urlWithKey }; fresh: a new key; remove: no connector
-route('POST', '/api/phone/connector', async (req) => { const b = await readJsonBody(req); return connectorFor(b.account || null, { fresh: !!b.fresh }); });
-route('POST', '/api/phone/connector/remove', async (req) => { await removeConnector((await readJsonBody(req)).account || null); return phoneState(); });
+// the Claude Duet connector: { url, header, urlWithKey }; all: one for every account (each task runs on its project's
+// account), else the given account's own; fresh: a new key; remove: no connector
+route('POST', '/api/phone/connector', async (req) => { const b = await readJsonBody(req); return b.all ? connectorAll({ fresh: !!b.fresh }) : connectorFor(b.account || null, { fresh: !!b.fresh }); });
+route('POST', '/api/phone/connector/remove', async (req) => { const b = await readJsonBody(req); if (b.all) await removeConnectorAll(); else await removeConnector(b.account || null); return phoneState(); });
 
 route('GET', '/api/projects', async () => ({ projects: await projects.list() }));
 route('POST', '/api/projects', async (req) => {

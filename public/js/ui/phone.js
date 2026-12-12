@@ -56,29 +56,31 @@ function Pairing({ account, before, onDone, onCancel }) {
 
 const copy = (text, what) => { navigator.clipboard?.writeText(text); notify(`${what} copied`, 'success'); };
 
-// Claude Duet: the relay as a custom connector for this account (Claude › Customize › Connectors › Add custom connector)
-function Connector({ account, onChange }) {
+// Claude Duet: the relay as a custom connector (Claude › Customize › Connectors › Add custom connector), for every
+// account (`all`: one key, each task runs on the account of the project it names) or for one account
+function Connector({ account, all, connected, onChange }) {
+  const target = all ? { all: true } : { account: account.dir };
   const [c, setC] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const make = async (fresh) => {
     setBusy(true); setError('');
-    try { setC(await post('/api/phone/connector', { account: account.dir, fresh })); onChange?.(); } catch (e) { setError(e.message); } finally { setBusy(false); }
+    try { setC(await post('/api/phone/connector', { ...target, fresh })); onChange?.(); } catch (e) { setError(e.message); } finally { setBusy(false); }
   };
   const remove = async () => {
     setBusy(true); setError('');
-    try { await post('/api/phone/connector/remove', { account: account.dir }); setC(null); onChange?.(); } catch (e) { setError(e.message); } finally { setBusy(false); }
+    try { await post('/api/phone/connector/remove', target); setC(null); onChange?.(); } catch (e) { setError(e.message); } finally { setBusy(false); }
   };
   if (!c) {
     return html`<div class="phone-duet">
       ${error ? html`<div class="error-box">${error}</div>` : null}
-      <${Button} icon="link" disabled=${busy} onClick=${() => make(false)}>${account.connector ? 'Show the Claude Duet connector' : 'Connect Claude Duet'}</${Button}>
-      <span class="muted">${account.connector ? 'Connected' : 'Claude Duet reads these messages and can hand Claude in Jimmy a task.'}</span>
+      <${Button} icon="link" kind=${all ? 'primary' : undefined} disabled=${busy} onClick=${() => make(false)}>${connected ? 'Show the Claude Duet connector' : all ? 'Connect Claude Duet' : 'Connect Claude Duet to this account only'}</${Button}>
+      <span class="muted">${connected ? 'Connected' : all ? 'One connector for every account: each task runs on the Claude account of its project.' : "Only this account's projects."}</span>
     </div>`;
   }
   return html`<div class="phone-duet is-open">
     ${error ? html`<div class="error-box">${error}</div>` : null}
-    <div class="dialog-hint">In Claude (the account you use with Duet): <b>Customize › Connectors › + › Add custom connector</b>. Name it Jimmy, paste the URL, and under the advanced settings add the request header below (no sign-in needed). Duet can read the messages any time; it can only tell Jimmy to do something while remote control is on.</div>
+    <div class="dialog-hint">In Claude (the account you use with Duet): <b>Customize › Connectors › + › Add custom connector</b>. Name it Jimmy, paste the URL, and under the advanced settings add the request header below (no sign-in needed). ${all ? html`This one connector reaches the projects of every account here (${(c.accounts || []).join(', ')}): Jimmy runs each task on the Claude account of the project it names. ` : ''}Duet can read the messages any time; it can only tell Jimmy to do something while remote control is on.</div>
     <div class="phone-copy"><span>URL</span><code>${c.url}</code><${IconButton} icon="copy" title="Copy" onClick=${() => copy(c.url, 'URL')} /></div>
     <div class="phone-copy"><span>Header</span><code>Authorization: ${c.header.replace(/(Bearer \S{8})\S+/, '$1…')}</code><${IconButton} icon="copy" title="Copy the header value (Bearer …)" onClick=${() => copy(c.header, 'Header value')} /></div>
     <div class="dialog-hint">If headers can't be added, use this URL instead (the key is in it, so keep it private):</div>
@@ -153,6 +155,10 @@ export function PhoneDialog({ close, onBack }) {
         <${Toggle} checked=${ev.chatDone} onChange=${(v) => change({ events: { chatDone: v } })} label="Claude finished a task (with the start of its reply)" />
         <${Toggle} checked=${ev.ask} onChange=${(v) => change({ events: { ask: v } })} label="Claude needs you: a question or a permission" />
       </div>
+      <div class="field"><span>Claude Duet</span>
+        ${ready ? html`<${Connector} all connected=${st.duetAll} onChange=${() => load(false)} />` : html`<div class="muted">Save the relay address and setup key first.</div>`}
+        <div class="dialog-hint">Tell Claude Duet (on any one Claude account) what to do, and the Claude in Jimmy that the project uses does it. A connector for one account only is under that account below.</div>
+      </div>
       <div class="field"><span>Phones, per Claude account</span>
         ${!ready ? html`<div class="muted">Save the relay address and setup key first.</div>` : null}
         ${st.accounts.map((a) => html`<div class="phone-account ${a.paired ? 'is-paired' : ''}">
@@ -170,7 +176,7 @@ export function PhoneDialog({ close, onBack }) {
           </div>`)}
           ${a.paired && !a.phones.length && pairing !== a.key ? html`<div class="muted phone-row">No phone paired yet.${' '}
             <button class="link-btn" title="Delete this account's mailbox on the relay" onClick=${() => act(`forget-${a.key}`, () => post('/api/phone/forget', { account: a.dir }))}>Forget the mailbox</button></div>` : null}
-          ${ready && !a.missing ? html`<${Connector} account=${a} onChange=${() => load(false)} />` : null}
+          ${ready && !a.missing ? html`<${Connector} account=${a} connected=${a.connector} onChange=${() => load(false)} />` : null}
           ${pairing === a.key ? html`<${Pairing} account=${a} before=${a.phones.map((p) => p.id)} onCancel=${() => { setPairing(null); load(false); }}
             onDone=${(p) => { setPairing(null); notify(`${p.name} paired with ${a.label}`, 'success'); load(false); }} />` : null}
         </div>`)}

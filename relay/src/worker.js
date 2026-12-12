@@ -16,7 +16,10 @@
 //   POST   /api/desk/pair          → { code, expires }   a one-time code for the phone (10 minutes)
 //   GET    /api/desk/commands      the commands waiting for Jimmy (taken by this call)
 //   POST   /api/desk/commands/:id  { ok, result, state }  how a command went
-//   POST   /api/desk/connector     → { key }  a (new) key for the Claude Duet connector; DELETE: none
+//   POST   /api/desk/connector     → { key }  a (new) key for this mailbox's Claude Duet connector; DELETE: none
+//   POST   /api/desk/hub           → { key }  a new connector for several mailboxes (this one first)
+//   POST   /api/desk/hub/link      { hub }  add this mailbox to it (needs the hub's key); /unlink takes it off
+//   DELETE /api/desk/hub           { hub }  delete it
 //   DELETE /api/desk/phones/:id    unpair one phone
 //   DELETE /api/desk               forget the mailbox (its phones, messages and commands too)
 // Phone:  Authorization: Bearer <phone id>.<phone key>
@@ -26,7 +29,9 @@
 //   POST   /api/phone/read         { ids } or { all: true }
 //   POST   /api/phone/commands     { type, mid, pid, text } → { id }   (only while remote control is on)
 //   DELETE /api/phone              unpair this phone
-// Claude Duet (a custom connector):  POST /mcp  with  Authorization: Bearer <mailbox id>.<connector key>
+// Claude Duet (a custom connector):  POST /mcp  with  Authorization: Bearer <mailbox id>.<connector key> (one account)
+//   or <hub id>.<hub key> (every mailbox linked to the hub: one connector for all of Jimmy's accounts, each command
+//   going to the mailbox of the project it names, so it runs on that project's own Claude account)
 // Anyone: GET /api/health, GET /api/vapid (the public push key)
 import { DurableObject } from 'cloudflare:workers';
 import { sendPush } from './webpush.js';
@@ -86,6 +91,8 @@ export class Relay extends DurableObject {
     add('mailboxes', 'remote INTEGER DEFAULT 0');
     add('mailboxes', 'projects TEXT');
     add('mailboxes', 'connector_hash TEXT');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS hubs (id TEXT PRIMARY KEY, key_hash TEXT NOT NULL, created INTEGER)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS hub_boxes (hub TEXT NOT NULL, mailbox TEXT NOT NULL, PRIMARY KEY (hub, mailbox))');
     add('messages', 'pid TEXT');
     add('messages', 'ref TEXT');
     add('messages', 'read INTEGER DEFAULT 0');
@@ -188,6 +195,21 @@ export class Relay extends DurableObject {
         this.sql.exec('UPDATE mailboxes SET connector_hash = ? WHERE id = ?', await sha(key), box.id);
         return { key: `${box.id}.${key}` };
       }
+      if (p === '/api/desk/hub' && method === 'POST') {
+        const id = token(12), key = token(32);
+        this.sql.exec('INSERT INTO hubs (id, key_hash, created) VALUES (?, ?, ?)', id, await sha(key), Date.now());
+        this.sql.exec('INSERT OR IGNORE INTO hub_boxes (hub, mailbox) VALUES (?, ?)', id, box.id);
+        return { key: `${id}.${key}` };
+      }
+      if (p.startsWith('/api/desk/hub')) {
+        const hub = await this.check(this.body(raw).hub, 'hubs');
+        if (!hub) throw fail(404, 'No such connector');
+        if (p === '/api/desk/hub/link' && method === 'POST') this.sql.exec('INSERT OR IGNORE INTO hub_boxes (hub, mailbox) VALUES (?, ?)', hub.id, box.id);
+        else if (p === '/api/desk/hub/unlink' && method === 'POST') this.sql.exec('DELETE FROM hub_boxes WHERE hub = ? AND mailbox = ?', hub.id, box.id);
+        else if (p === '/api/desk/hub' && method === 'DELETE') { this.sql.exec('DELETE FROM hub_boxes WHERE hub = ?', hub.id); this.sql.exec('DELETE FROM hubs WHERE id = ?', hub.id); }
+        else throw fail(404, 'Not found');
+        return { ok: true, mailboxes: this.rows('SELECT COUNT(*) AS n FROM hub_boxes WHERE hub = ?', hub.id)[0].n };
+      }
       if (p === '/api/desk/connector' && method === 'DELETE') {
         this.sql.exec('UPDATE mailboxes SET connector_hash = NULL WHERE id = ?', box.id);
         return { ok: true };
@@ -198,7 +220,7 @@ export class Relay extends DurableObject {
         return { ok: true, phones: this.phones(box.id) };
       }
       if (p === '/api/desk' && method === 'DELETE') {
-        for (const t of ['phones', 'messages', 'pairs', 'commands']) this.sql.exec(`DELETE FROM ${t} WHERE mailbox = ?`, box.id);
+        for (const t of ['phones', 'messages', 'pairs', 'commands', 'hub_boxes']) this.sql.exec(`DELETE FROM ${t} WHERE mailbox = ?`, box.id);
         this.sql.exec('DELETE FROM mailboxes WHERE id = ?', box.id);
         return { ok: true };
       }

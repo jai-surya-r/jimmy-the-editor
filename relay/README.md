@@ -36,13 +36,18 @@ Running `node relay/deploy.mjs` again updates the relay and makes a new setup ke
 
 ## Claude Duet (a custom connector)
 
-In Jimmy, **Settings › Phone › Connect Claude Duet** next to an account shows a URL and a key. In Claude (the account
-you use with Duet): **Customize › Connectors › + › Add custom connector**, name it Jimmy, paste the URL
+In Jimmy, **Settings › Phone › Claude Duet › Connect Claude Duet** shows a URL and a key. In Claude (whichever one
+account you use with Duet): **Customize › Connectors › + › Add custom connector**, name it Jimmy, paste the URL
 (`https://<your relay>/mcp`) and add the request header `Authorization: Bearer <key>` (or use the URL with the key in
 it, when headers can't be set). Duet then has these tools: `jimmy_status`, `jimmy_messages`, `jimmy_mark_read`,
-`jimmy_tell_claude` (hand Claude in Jimmy a task on a project) and `jimmy_answer`. Reading works any time; telling
-Jimmy to do something only while remote control is on. One key per Jimmy account: the work account's key only reaches
-the work account's projects. **New key** in Jimmy stops the old one.
+`jimmy_tell_claude` (hand Claude in Jimmy a task on a project) and `jimmy_answer`.
+
+That one connector reaches the projects of every Claude account in Jimmy, and a task for a project runs on the Claude
+account that project uses (a work project on the work account, and so on): Duet only passes the task on. Reading works
+any time; telling Jimmy to do something only while remote control is on. **New key** in Jimmy stops the old one.
+
+A connector for one account only (it reaches only that account's projects) is under each account in Settings › Phone,
+for keeping separate Duet connectors per account.
 
 ## What's here
 

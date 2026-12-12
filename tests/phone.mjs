@@ -210,6 +210,35 @@ try {
   ok(await until(async () => (await msgs(wAuth)).filter((x) => x.kind === 'chat').length > chatsBefore, 15000), '…and its reply comes back as a message');
   await api('POST', `/api/p/${pWork}/chat/stop`);
 
+  // one connector for every account: each task goes to the account of the project it names
+  const hub = await api('POST', '/api/phone/connector', { all: true });
+  ok(/^Bearer [a-f0-9]+\.[a-f0-9]{64}$/.test(hub.header) && hub.header !== con.header && hub.accounts?.includes('work') && hub.accounts?.includes('personal'), `Connect Claude Duet (every account): one key (${hub.accounts})`);
+  ok((await api('GET', '/api/phone')).duetAll === true, '…Settings › Phone shows it connected');
+  const hrpc = (method, params) => rpc(method, params, hub.header);
+  const hstatus = txt(await hrpc('tools/call', { name: 'jimmy_status', arguments: {} }));
+  ok(/Account: work/.test(hstatus) && /Account: personal/.test(hstatus) && /Phone work project/.test(hstatus) && /Phone personal project/.test(hstatus), 'jimmy_status: both accounts and their projects');
+  const hm = txt(await hrpc('tools/call', { name: 'jimmy_messages', arguments: { unread_only: false, limit: 100 } }));
+  ok(/work account/.test(hm) && /personal account/.test(hm), "jimmy_messages: both accounts' messages, each with its account");
+  ok(/more than one project/.test(txt(await hrpc('tools/call', { name: 'jimmy_tell_claude', arguments: { project: 'Phone', instruction: 'x' } }))), 'a name that fits projects of both accounts is asked about');
+  const homeChats = (await msgs(hAuth)).filter((x) => x.kind === 'chat').length;
+  const toldHome = txt(await hrpc('tools/call', { name: 'jimmy_tell_claude', arguments: { project: 'personal project', instruction: 'Hello from Duet to the personal project' } }));
+  ok(/on its "personal" Claude account/.test(toldHome), `a task for the personal project says it runs on the personal account (${toldHome.slice(0, 90)})`);
+  c = await settled(hAuth, Number(/command #(\d+)/.exec(toldHome)?.[1]));
+  ok(c?.status === 'done' && c.src === 'duet', `…and Jimmy runs it there (${c?.status} ${c?.result || ''})`);
+  ok(await until(async () => (await msgs(hAuth)).filter((x) => x.kind === 'chat').length > homeChats, 15000), "…its reply goes to the personal account's phone");
+  const workChats = (await msgs(wAuth)).filter((x) => x.kind === 'chat').length;
+  const toldWork = txt(await hrpc('tools/call', { name: 'jimmy_tell_claude', arguments: { project: 'work project', instruction: 'Hello from Duet to the work project' } }));
+  c = await settled(wAuth, Number(/command #(\d+)/.exec(toldWork)?.[1]));
+  ok(/on its "work" Claude account/.test(toldWork) && c?.status === 'done', `the same connector gives the work project a task on the work account (${c?.status})`);
+  ok(await until(async () => (await msgs(wAuth)).filter((x) => x.kind === 'chat').length > workChats, 15000), "…its reply goes to the work account's phone");
+  ok(/No project called/.test(txt(await rpc('tools/call', { name: 'jimmy_tell_claude', arguments: { project: 'personal project', instruction: 'x' } }))), "the work account's own connector still reaches only the work projects");
+  await api('POST', `/api/p/${pWork}/chat/stop`);
+  await api('POST', `/api/p/${pHome}/chat/stop`);
+  const hub2 = await api('POST', '/api/phone/connector', { all: true, fresh: true });
+  ok(hub2.header !== hub.header && (await hrpc('initialize', {})).status === 401 && (await rpc('initialize', {}, hub2.header)).result, 'New key: the old one stops working');
+  await api('POST', '/api/phone/connector/remove', { all: true });
+  ok((await rpc('initialize', {}, hub2.header)).status === 401 && (await api('GET', '/api/phone')).duetAll === false, 'Disconnect');
+
   // the relay can't be reached: messages wait and go when it can
   await relay.pause();
   await exportOf(pWork);

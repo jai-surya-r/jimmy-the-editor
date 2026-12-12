@@ -17,6 +17,8 @@
 //     autoAway: false, awayMin: 3,        turn on by itself after awayMin minutes without a click or key in Jimmy
 //     events: { exports, chatDone, ask }, which kinds of message are sent
 //     boxes: { [account key]: { mailbox, key, label, connector } },
+//     duetAll: '<hub id>.<hub key>',     one Claude Duet connector for every account (each task goes to the account
+//                                        of the project it names)
 //   }
 // Messages wait in data/phone-outbox.json while the relay can't be reached (and are dropped when remote control is
 // turned off).
@@ -115,7 +117,7 @@ export async function phoneState({ refresh = false } = {}) {
   const accounts = [...profiles()].map(([key, dir]) => ({ key, dir, label: c.boxes[key]?.label || accountLabel(dir), paired: !!c.boxes[key], connector: !!c.boxes[key]?.connector, phones: phones.get(key) || [], error: errors.get(key) || null }));
   // a mailbox whose account folder is gone still shows (so it can be removed)
   for (const [key, b] of Object.entries(c.boxes)) if (!accounts.some((a) => a.key === key)) accounts.push({ key, dir: null, label: b.label, paired: true, connector: !!b.connector, phones: phones.get(key) || [], error: errors.get(key) || null, missing: true });
-  return { relay: c.relay, hasSetupKey: !!c.setupKey, ...remoteState(), autoAway: c.autoAway, awayMin: c.awayMin, events: c.events, accounts, queued: outbox.length };
+  return { relay: c.relay, hasSetupKey: !!c.setupKey, duetAll: !!c.duetAll, ...remoteState(), autoAway: c.autoAway, awayMin: c.awayMin, events: c.events, accounts, queued: outbox.length };
 }
 
 export async function setPhone(body = {}) {
@@ -124,7 +126,7 @@ export async function setPhone(body = {}) {
   if (typeof body.relay === 'string') {
     const relayUrl = body.relay.trim().replace(/\/+$/, '');
     if (relayUrl && !/^https?:\/\/[^/\s]+$/i.test(relayUrl)) throw httpError(400, 'The relay address looks like https://jimmy-relay.<your name>.workers.dev');
-    if (relayUrl !== c.relay) { patch.relay = relayUrl; patch.boxes = {}; phones.clear(); errors.clear(); } // another relay: its mailboxes are new
+    if (relayUrl !== c.relay) { patch.relay = relayUrl; patch.boxes = {}; patch.duetAll = ''; phones.clear(); errors.clear(); } // another relay: its mailboxes are new
   }
   if (typeof body.setupKey === 'string' && body.setupKey.trim()) patch.setupKey = body.setupKey.trim();
   if (typeof body.autoAway === 'boolean') patch.autoAway = body.autoAway;
@@ -191,6 +193,8 @@ async function ensureBox(dir) {
   const r = await relay('/api/mailboxes', { method: 'POST', body: { label }, setupKey: c.setupKey });
   const box = { mailbox: r.mailbox, key: r.key, label };
   await savePhone({ boxes: { ...phoneConfig().boxes, [key]: box } });
+  // a new account's mailbox joins the one-for-all Claude Duet connector
+  if (c.duetAll) await relay('/api/desk/hub/link', { method: 'POST', box, body: { hub: c.duetAll } }).catch((err) => console.warn('[phone] duet:', err.message));
   return box;
 }
 
@@ -230,6 +234,43 @@ export async function connectorFor(dir, { fresh = false } = {}) {
   // the projects the connector can name, even before remote control is first turned on
   relay('/api/desk/hello', { method: 'POST', box, body: { label: box.label, projects: await hooks.projectsOf(key).catch(() => []) } }).catch(() => {});
   return { url: `${base}/mcp`, header: `Bearer ${token}`, urlWithKey: `${base}/mcp/${token}`, label: box.label };
+}
+
+// One Claude Duet connector for every Claude account on this computer: each account gets its mailbox (made if needed)
+// and all of them are linked to one key; a task Duet gives for a project goes to the mailbox of that project's
+// account, so it runs on that account. `fresh`: a new key (the old one stops working).
+export async function connectorAll({ fresh = false } = {}) {
+  // the accounts on this computer, those a project is set to, and those that have a mailbox already
+  const dirs = new Map(profiles());
+  for (const dir of Object.values(getConfig().projectAccounts || {})) if (dir && !dirs.has(accountKey(dir))) dirs.set(accountKey(dir), dir);
+  const boxes = [];
+  for (const dir of dirs.values()) boxes.push(await ensureBox(dir));
+  for (const [key, box] of Object.entries(phoneConfig().boxes)) if (!dirs.has(key)) boxes.push(box);
+  let hub = phoneConfig().duetAll;
+  if (hub && fresh) { await relay('/api/desk/hub', { method: 'DELETE', box: boxes[0], body: { hub } }).catch(() => {}); hub = ''; }
+  if (hub) {
+    // (an account added since, or a key the relay no longer knows: then a new one)
+    for (const box of boxes) {
+      try { await relay('/api/desk/hub/link', { method: 'POST', box, body: { hub } }); } catch (err) { if (err.relayStatus === 404) { hub = ''; break; } throw err; }
+    }
+  }
+  if (!hub) {
+    hub = (await relay('/api/desk/hub', { method: 'POST', box: boxes[0] })).key;
+    for (const box of boxes.slice(1)) await relay('/api/desk/hub/link', { method: 'POST', box, body: { hub } });
+    await savePhone({ duetAll: hub });
+  }
+  // each account's projects, so Duet can name them even before remote control is first turned on
+  await Promise.all(Object.entries(phoneConfig().boxes).map(async ([key, box]) => relay('/api/desk/hello', { method: 'POST', box, body: { label: box.label, projects: await hooks.projectsOf(key).catch(() => []) } }).catch(() => {})));
+  const base = phoneConfig().relay;
+  return { url: `${base}/mcp`, header: `Bearer ${hub}`, urlWithKey: `${base}/mcp/${hub}`, accounts: boxes.map((b) => b.label) };
+}
+
+export async function removeConnectorAll() {
+  const c = phoneConfig();
+  if (!c.duetAll) return;
+  const box = Object.values(c.boxes)[0];
+  if (box) await relay('/api/desk/hub', { method: 'DELETE', box, body: { hub: c.duetAll } }).catch((err) => console.warn('[phone] duet:', err.message));
+  await savePhone({ duetAll: '' });
 }
 
 export async function removeConnector(dir) {
