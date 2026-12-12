@@ -1673,3 +1673,19 @@ mark.hl { background: rgba(245, 196, 81, 0.38); color: inherit; border-radius: 3
 .cc-tools-name { min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
 .cc-tools-desc { font-size: 11px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .cc-tools-row .toggle { flex: none; }
+
+/* Settings › Phone (ui/phone.js) */
+.phone-key-row { grid-template-columns: 1fr auto; }
+.phone-account { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-top: 8px; }
+.phone-account-head { display: flex; align-items: center; gap: 10px; }
+.phone-account-name { flex: 1; min-width: 0; }
+.phone-account-name .muted { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-row { display: flex; align-items: center; gap: 10px; padding: 6px 0 0 25px; font-size: 12px; }
+.phone-row .muted { flex: 1; }
+.phone-pair { display: flex; gap: 14px; align-items: flex-start; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.phone-qr { flex: none; width: 168px; height: 168px; background: #fff; border-radius: 8px; padding: 4px; }
+.phone-qr svg { width: 100%; height: 100%; display: block; }
+.phone-pair-text { display: flex; flex-direction: column; gap: 8px; font-size: 12px; min-width: 0; }
+.phone-pair-text code { word-break: break-all; }
+.phone-code { font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: 1px; color: var(--text); }
+.phone-pair-actions { display: flex; align-items: center; gap: 8px; }

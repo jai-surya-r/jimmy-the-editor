@@ -41,6 +41,8 @@ Each project folder gets a `CLAUDE.md` that explains the project format and the 
 
 Claude sees what you're looking at (current sequence, playhead and selected clips) in `.claude-edit/ui.json`, so "this clip" and "here" work. **Ctrl+Z undoes Claude's edits too.**
 
+**On your phone:** Settings › Phone sends a message to your phone when an export finishes or fails, when Claude finishes a task, and when Claude needs you, through a small free relay on your own Cloudflare account and a web app on the phone's home screen. Each Claude account has its own mailbox. Setup: [relay/README.md](relay/README.md).
+
 `vedit` commands (on PATH inside the built-in terminal):
 
 ```

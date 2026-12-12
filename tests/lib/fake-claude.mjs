@@ -113,6 +113,11 @@ process.stdin.on('data', (d) => {
         user([{ type: 'tool_result', tool_use_id: `toolu_l${k}`, content: k % 3 ? `frame ${k}\n`.repeat(400) : [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: noisePng(k) } }] }]);
       }
       result();
+    } else if (/\b(permission|question)\b/.test(text)) {
+      // asks first: a permission card ("permission") or AskUserQuestion ("question"); no reply until it is answered
+      out({ type: 'control_request', request_id: `req_ask_${Date.now()}`, request: /\bquestion\b/.test(text)
+        ? { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Which take should open the reel?', header: 'Take', options: [{ label: 'Take 1', description: '' }, { label: 'Take 2', description: '' }], multiSelect: false }] }, tool_use_id: 'toolu_q1' }
+        : { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'vedit render --final', description: 'Render the final export' }, tool_use_id: 'toolu_p1' } });
     } else if (/\bstream\b/.test(text)) {
       // a reply written word by word (what the panel redraws on)
       const id = `msg_stream_${Date.now()}`;

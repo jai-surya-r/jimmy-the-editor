@@ -11,6 +11,7 @@ import { useStore } from '../core/store.js';
 import { openStorage } from './storage.js';
 import { openShortcuts } from './shortcuts.js';
 import { openAccounts } from './accounts.js';
+import { openPhone } from './phone.js';
 import { SetupDialog, startTour } from './welcome.js';
 
 // ------------------------------------------------------------------ prompt / confirm
@@ -609,6 +610,9 @@ export function SettingsDialog({ close, init }) {
         <${Segmented} value=${String(perf.jobs)} onChange=${(v) => setPerf({ ...perf, jobs: Number(v) })} options=${['1', '2', '3', '4'].map((v) => ({ value: v, label: v }))} />
       </label>
       <div class="dialog-hint">Proxies, thumbnails, waveforms and exports run as separate processes spread over these cores. Low priority keeps the editor and the rest of the laptop responsive while they work; Normal finishes exports faster.</div>
+      <div class="field"><span>Phone</span>
+        <div class="field-row" style=${{ gap: '8px', alignItems: 'center' }}><${Button} icon="phone" onClick=${() => { const back = stepAside(); close(null); openPhone(back); }}>Phone…</${Button}>
+        <span class="muted">Messages on your phone when an export is done or Claude finishes or needs you</span></div></div>
       <div class="field"><span>Keyboard shortcuts</span>
         <div class="field-row" style=${{ gap: '8px', alignItems: 'center' }}><${Button} icon="keyboard" onClick=${() => { const back = stepAside(); close(null); openShortcuts(back); }}>Keyboard shortcuts…</${Button}>
         <span class="muted">Every key, laid out like Premiere's shortcut map</span></div></div>

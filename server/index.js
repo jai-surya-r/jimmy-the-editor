@@ -23,6 +23,7 @@ import { agentStatus, installAgent, installJob, makeGlobal, startCodexLogin, cod
 import { aeCall, aeLive } from './aehost.js';
 import { missingMedia, relinkMedia } from './relink.js';
 import { listAccounts, addProfile, removeProfile, startLogin, getLogin, sendLoginCode, cancelLogin, cancelAllLogins, signOut } from './accounts.js';
+import { initPhone, phoneState, setPhone, checkRelay, pairPhone, phonesOf, removePhone, forgetBox, testPhone, phoneNotify, phoneConfig } from './phone.js';
 import { MotionService, MOTION_CDNS, injectRuntime, decodeCfg, readConfigBlock, mergedParams, runtimeFile } from './motion.js';
 import { parseCodeValues, parseCssVars, applyCodeValues } from './motionparse.js';
 import { listKits, createKit, addKitFile, removeKitFile, kitPath, kitLaunch } from './kits.js';
@@ -84,6 +85,8 @@ const chats = new ChatManager({
   // (a chat started for a sequence has no id until its first reply: linkSeq names that sequence till then)
   linkOf: (id, sessionId, linkSeq) => { const h = projects.handles.get(id); return h ? linkedSequence(h, sessionId) || (linkSeq && h.doc?.sequences.find((x) => x.id === linkSeq)) || null : null; },
   // a chat learned its session id: link it if it was started for a sequence, or carry its link over to the new id
+  // messages to the phone (Settings › Phone): Claude needs you, or ended a reply
+  onEvent: (s, kind, info) => chatToPhone(s, kind, info),
   onSession: async (s, prev) => {
     const h = projects.handles.get(s.projectId);
     if (!h) return;
@@ -110,6 +113,8 @@ prerender = new PrerenderManager({
 });
 // one budget for motion graphics, exports, pre-rendering and preview files; it backs off under pressure
 budget.start();
+// messages to the phone go only while you're away from Jimmy (Settings › Phone), measured by the last click or key
+initPhone({ lastInput: () => budget.lastInput });
 // the performance recorder (perflog.js): freezes and what was running, in <data>/logs
 perflog.activity = () => {
   const chunks = renders.workers.filter((w) => w.task?.kind === 'chunk');
@@ -162,6 +167,15 @@ budget.onChange((info) => {
   if (info.battery !== onBattery) { onBattery = info.battery; prerender.scheduleAll(); }
 });
 renders.onExport = (projectId) => prerender.schedule(projectId, 500, true); // an export may have rendered chunks too
+// an export finished or failed: a message to the phone paired with the project's Claude account (Settings › Phone)
+renders.onFinished = (job) => {
+  if (job.opts?.quiet || (job.kind !== 'video' && job.kind !== 'audio') || job.status === 'canceled') return;
+  const secs = Math.round(((job.finishedAt || Date.now()) - job.createdAt) / 1000);
+  const took = secs >= 60 ? `${Math.floor(secs / 60)} min ${secs % 60} s` : `${secs} s`;
+  phoneNotify({ account: accountFor(job.projectId), event: 'exports', project: projectName(job.projectId),
+    kind: job.status === 'done' ? 'done' : 'failed', title: `${job.status === 'done' ? 'Export finished' : 'Export failed'}: ${job.label}`,
+    body: job.status === 'done' ? `Took ${took}${job.output ? ` · ${path.basename(job.output)}` : ''}` : String(job.error || 'Unknown error').slice(0, 300) });
+};
 // The project list changed (created, opened from a folder, deleted): open Home pages reload it.
 let projectsTimer = null;
 function projectsChanged() {
@@ -194,6 +208,24 @@ function accountFor(id) {
   const acc = getConfig().projectAccounts || {};
   if (id in acc) return acc[id] || null;
   return getConfig().claudeConfigDir || process.env.CLAUDE_CONFIG_DIR || null;
+}
+// A Claude chat needs the person (a question or a permission) or ended a reply: a message to the phone paired with the
+// account the chat runs on (Settings › Phone). With "Always" (not only while away), replies under a minute aren't sent.
+const projectName = (id) => { const h = projects.handles.get(id); return h ? h.doc?.name || path.basename(h.dir) : ''; };
+function chatToPhone(s, kind, info) {
+  if (s.agent === 'codex') return;
+  const project = projectName(s.projectId);
+  const account = 'configDir' in s ? s.configDir : accountFor(s.projectId);
+  if (kind === 'ask') {
+    const inp = info.input || {};
+    const question = info.tool === 'AskUserQuestion' ? inp.questions?.[0]?.question : '';
+    const what = question || info.description || (inp.command ? `Wants to run: ${String(inp.command).slice(0, 200)}` : inp.file_path ? `Wants to use ${info.tool} on ${path.basename(String(inp.file_path))}` : `Wants to use ${info.tool}`);
+    phoneNotify({ account, event: 'ask', kind: 'ask', project, title: `Claude needs you: ${info.title}`, body: what });
+    return;
+  }
+  if (kind === 'done' && phoneConfig().when === 'always' && (info.durationMs || 0) < 60000) return;
+  phoneNotify({ account, event: 'chatDone', kind: kind === 'error' ? 'failed' : 'chat', project,
+    title: `${kind === 'error' ? 'Claude stopped with an error' : 'Claude finished'}: ${info.title}`, body: String(info.text || '').slice(0, 400) });
 }
 async function setProjectAccount(id, dir) {
   await updateConfig({ projectAccounts: { ...(getConfig().projectAccounts || {}), [id]: dir || null } });
@@ -426,6 +458,16 @@ route('POST', '/api/settings', async (req) => {
   }
   return { ok: true };
 });
+
+// ------------------------------------------------------------------ phone (Settings › Phone, server/phone.js)
+route('GET', '/api/phone', async (_req, _p, url) => phoneState({ refresh: url.searchParams.has('refresh') }));
+route('PUT', '/api/phone', async (req) => setPhone(await readJsonBody(req)));
+route('POST', '/api/phone/check', async (req) => checkRelay((await readJsonBody(req)).relay));
+route('POST', '/api/phone/pair', async (req) => pairPhone((await readJsonBody(req)).account || null));
+route('POST', '/api/phone/phones', async (req) => ({ phones: await phonesOf((await readJsonBody(req)).account || null) }));
+route('POST', '/api/phone/test', async (req) => testPhone((await readJsonBody(req)).account || null));
+route('POST', '/api/phone/remove', async (req) => { const b = await readJsonBody(req); return { phones: await removePhone(b.account || null, b.phoneId) }; });
+route('POST', '/api/phone/forget', async (req) => { await forgetBox((await readJsonBody(req)).account || null); return phoneState(); });
 
 route('GET', '/api/projects', async () => ({ projects: await projects.list() }));
 route('POST', '/api/projects', async (req) => {

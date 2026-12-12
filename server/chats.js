@@ -133,12 +133,15 @@ function loadHistory(configDir, cwd, sessionId) {
 }
 
 export class ChatManager {
-  constructor({ port, emit, accountOf, agentOf, linkOf, onSession }) {
+  constructor({ port, emit, accountOf, agentOf, linkOf, onSession, onEvent }) {
     this.accountOf = accountOf || (() => null);
     this.agentOf = agentOf || (() => 'claude');
     // the sequence a chat is linked to ({ id, name } or null), and a hook for when a chat learns its session id
     this.linkOf = linkOf || (() => null);
     this.onSession = onSession || (() => {});
+    // a Claude chat needs the person (a question or a permission) or ended a reply: (s, 'ask' | 'done' | 'error', info)
+    // (messages to the phone, server/phone.js)
+    this.onEvent = onEvent || (() => {});
     this.port = port;
     this.emit = emit;
     this.sessions = new Map(); // projectId -> the chat shown in the panel
@@ -619,6 +622,7 @@ export class ChatManager {
         s.pending.set(m.request_id, req);
         this.push(s, req);
         if (!this.shown(s)) this.notice(s, 'ask');
+        try { this.onEvent(s, 'ask', { title: this.chatTitle(s), tool: req.tool, input: req.input, description: req.description }); } catch (err) { console.warn('[chats] event:', err.message); }
       } else {
         this.write(s, { type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'Not supported' } });
       }
@@ -673,6 +677,9 @@ export class ChatManager {
       this.refreshMcp(s);
       this.status(s);
       if (!quiet || m.is_error) this.notice(s, m.is_error ? 'error' : 'done');
+      if (!quiet || m.is_error) {
+        try { this.onEvent(s, m.is_error ? 'error' : 'done', { title: this.chatTitle(s), durationMs: m.duration_ms || 0, text: m.is_error ? String(m.result || '') : this.lastReply(s) }); } catch (err) { console.warn('[chats] event:', err.message); }
+      }
       s.quiet = false;
       // a message held back while the chat compacted (cache cold): it goes now
       if (s.afterCompact) {
@@ -728,15 +735,30 @@ export class ChatManager {
 
   // A turn ended (or a question waits) in a chat: the editor shows a message with a way to open that chat.
   notice(s, kind) {
-    const users = s.log.filter((m) => m.type === 'user');
-    const said = (b) => b.type === 'text' && !NOTE_RE.test(b.text || '');
-    const first = users.find((m) => typeof m.message?.content === 'string' || m.message?.content?.some?.(said))?.message.content;
-    const text = typeof first === 'string' ? first : Array.isArray(first) ? first.find(said)?.text : '';
     this.emit(s.projectId, { type: 'chat-notice', projectId: s.projectId, kind, sessionId: s.sessionId, shown: this.shown(s),
-      sequence: this.linkOf(s.projectId, s.sessionId, s.linkSeq)?.name || null,
-      title: chatName(s.sessionId) || String(text || 'Chat').replace(/\s+/g, ' ').trim().slice(0, 60) });
+      sequence: this.linkOf(s.projectId, s.sessionId, s.linkSeq)?.name || null, title: this.chatTitle(s) });
     if (!this.shown(s) && kind !== 'ask') this.idleLater(s);
     this.emitLive(s.projectId);
+  }
+
+  // the chat's name, else the start of its first message
+  chatTitle(s) {
+    const said = (b) => b.type === 'text' && !NOTE_RE.test(b.text || '');
+    const first = s.log.find((m) => m.type === 'user' && (typeof m.message?.content === 'string' || m.message?.content?.some?.(said)))?.message.content;
+    const text = typeof first === 'string' ? first : Array.isArray(first) ? first.find(said)?.text : '';
+    return chatName(s.sessionId) || String(text || 'Chat').replace(/\s+/g, ' ').trim().slice(0, 60);
+  }
+
+  // the text of Claude's last reply in this turn (its last message with text)
+  lastReply(s) {
+    for (let i = s.log.length - 1; i >= 0; i--) {
+      const m = s.log[i];
+      if (m.type === 'user' && !m.parent) break;
+      if (m.type !== 'assistant' || m.parent) continue;
+      const text = (Array.isArray(m.message?.content) ? m.message.content : []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+      if (text) return text;
+    }
+    return '';
   }
 
   // the project's running chats, for the history list: [{ sessionId, busy, waiting, shown }]

@@ -1405,6 +1405,7 @@ export class RenderManager {
     job.resolveDone(job);
     budget.workChanged();
     if (job.kind === 'video') this.onExport?.(job.projectId);
+    try { this.onFinished?.(job); } catch (err) { console.warn('[render] onFinished:', err.message); }
   }
 
   shutdown() {
