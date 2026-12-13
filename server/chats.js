@@ -678,7 +678,7 @@ export class ChatManager {
       this.status(s);
       if (!quiet || m.is_error) this.notice(s, m.is_error ? 'error' : 'done');
       if (!quiet || m.is_error) {
-        try { this.onEvent(s, m.is_error ? 'error' : 'done', { title: this.chatTitle(s), durationMs: m.duration_ms || 0, text: m.is_error ? String(m.result || '') : this.lastReply(s) }); } catch (err) { console.warn('[chats] event:', err.message); }
+        try { this.onEvent(s, m.is_error ? 'error' : 'done', { title: this.chatTitle(s), durationMs: m.duration_ms || 0, text: m.is_error ? String(m.result || '') : this.lastReply(s), turn: this.turnInfo(s) }); } catch (err) { console.warn('[chats] event:', err.message); }
       }
       s.quiet = false;
       // a message held back while the chat compacted (cache cold): it goes now
@@ -759,6 +759,35 @@ export class ChatManager {
       if (text) return text;
     }
     return '';
+  }
+
+  // this turn, for the phone: what was asked (its prompt), Claude's to-do list (its last TodoWrite) and how many tools it used
+  turnInfo(s) {
+    let prompt = '', todos = null, tools = 0;
+    for (let i = s.log.length - 1; i >= 0; i--) {
+      const m = s.log[i];
+      if (m.parent) continue;
+      const content = m.message?.content;
+      if (m.type === 'assistant' && Array.isArray(content)) {
+        for (const b of content) {
+          if (b.type !== 'tool_use') continue;
+          tools++;
+          if (!todos && b.name === 'TodoWrite' && Array.isArray(b.input?.todos)) todos = b.input.todos.map((t) => ({ text: String(t.content || t.activeForm || ''), status: String(t.status || 'pending') }));
+        }
+      }
+      if (m.type === 'user') {
+        const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b) => b.type === 'text' && !NOTE_RE.test(b.text || '')).map((b) => b.text).join('\n') : '';
+        if (text.trim()) { prompt = text.trim(); break; }
+      }
+    }
+    return { prompt, todos, tools };
+  }
+
+  // what the project's chats are doing now, for the phone: [{ title, busy, since, waiting, compacting, tasks: [desc] }]
+  activity(projectId) {
+    return [this.sessions.get(projectId), ...(this.background.get(projectId) || [])].filter((x) => x?.running && x.agent !== 'codex')
+      .map((x) => ({ title: this.chatTitle(x), busy: !!x.busy, since: x.busy ? x.turnStart || null : null, waiting: x.pending.size > 0, compacting: !!x.compacting, tasks: [...(x.tasks?.values() || [])].map((t) => String(t.desc || 'a background task')) }))
+      .filter((x) => x.busy || x.waiting || x.compacting || x.tasks.length);
   }
 
   // the project's running chats, for the history list: [{ sessionId, busy, waiting, shown }]

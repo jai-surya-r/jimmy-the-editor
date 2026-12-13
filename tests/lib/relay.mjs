@@ -9,7 +9,7 @@ import { ROOT, WORK } from './server.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function startRelay({ port = 8799, pushPort = 8798, pairTtl = 600 } = {}) {
+export async function startRelay({ port = 8799, pushPort = 8798, pairTtl = 600, onlineS = 0 } = {}) {
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const jwk = privateKey.export({ format: 'jwk' });
   const vapidPublic = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, 'base64url'), Buffer.from(jwk.y, 'base64url')]).toString('base64url');
@@ -31,7 +31,7 @@ export async function startRelay({ port = 8799, pushPort = 8798, pairTtl = 600 }
 
   const state = path.join(WORK, 'relay-state');
   fs.rmSync(state, { recursive: true, force: true });
-  const vars = { SETUP_KEY: setupKey, VAPID_PUBLIC: vapidPublic, VAPID_PRIVATE: jwk.d, ALLOW_HTTP_PUSH: '1', PAIR_TTL_S: String(pairTtl) };
+  const vars = { SETUP_KEY: setupKey, VAPID_PUBLIC: vapidPublic, VAPID_PRIVATE: jwk.d, ALLOW_HTTP_PUSH: '1', PAIR_TTL_S: String(pairTtl), ONLINE_S: String(onlineS) };
   const args = ['--yes', 'wrangler@4', 'dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--persist-to', '../tests/.work/relay-state', '--show-interactive-dev-session=false',
     ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])];
   const logFile = path.join(WORK, 'relay.log');

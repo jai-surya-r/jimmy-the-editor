@@ -7,7 +7,9 @@
 // account). Either way a task for a project goes to the mailbox of the account that project uses, so Jimmy runs it on
 // that project's own Claude account.
 //
-// Reading (status, messages) always works; telling Jimmy to do something only while remote control is on in Jimmy.
+// Reading what the relay holds (status, messages, activity, notes) always works; anything Jimmy has to do or answer
+// (project details, frames, review comments, exports, tasks for Claude) only while remote control is on in Jimmy and
+// the laptop is online: those wait up to ~25 s for Jimmy's answer (jimmy_result fetches a late one).
 
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const text = (s, isError = false) => ({ content: [{ type: 'text', text: s }], ...(isError ? { isError: true } : {}) });
@@ -37,6 +39,70 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { project: { type: 'string', description: 'Project name (or part of it) from jimmy_status' }, instruction: { type: 'string', description: 'What Claude in Jimmy should do' }, about_message: { type: 'number', description: 'Optional: the id of the Jimmy message this is about (then the project comes from it)' } }, required: ['instruction'] },
   },
   {
+    name: 'jimmy_project',
+    description: "Details of a Jimmy project without asking its Claude: each sequence's duration, frame rate, size, tracks and clip counts, its markers (time, name), the media, the review versions with open comments, and the last exports.",
+    inputSchema: { type: 'object', properties: { project: { type: 'string', description: 'Project name (or part of it)' } }, required: ['project'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'jimmy_frames',
+    description: 'Look at frames of a sequence as Jimmy renders them (images). Times in seconds or as timecode (HH:MM:SS:FF), or a count of frames spread over the sequence. Up to 6 frames per call.',
+    inputSchema: { type: 'object', properties: { project: { type: 'string' }, sequence: { type: 'string', description: 'Sequence name (default: the main one)' }, times: { type: 'array', items: { type: ['number', 'string'] }, description: 'Seconds or timecodes' }, count: { type: 'number', description: 'Without times: this many frames spread over the sequence (default 4)' }, size: { type: 'number', description: 'Longest side in pixels (default 960, at most 1600)' } }, required: ['project'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'jimmy_review',
+    description: "The project's Review tab: its versions (exports and timeline rounds) with their comments (id, time, author, text, open or resolved, replies).",
+    inputSchema: { type: 'object', properties: { project: { type: 'string' }, version: { type: 'string', description: 'A version name like v3 (default: the latest of each sequence, and older ones with open comments)' }, open_only: { type: 'boolean' } }, required: ['project'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'jimmy_review_add',
+    description: "Add comments to a version in the project's Review tab (for example the comments from Frame.io). A comment with the same source_id, or the same time and text, is not added twice, so this can be run again after more comments come in.",
+    inputSchema: { type: 'object', properties: {
+      project: { type: 'string' }, version: { type: 'string', description: 'Version name like v3 (default: the latest version)' },
+      comments: { type: 'array', items: { type: 'object', properties: { time: { type: ['number', 'string'], description: 'Seconds into the version, or timecode' }, end: { type: ['number', 'string'], description: 'Optional end (a range)' }, text: { type: 'string' }, author: { type: 'string', description: 'Who wrote it (default Frame.io)' }, source_id: { type: 'string', description: "The comment's id where it came from (Frame.io)" } }, required: ['time', 'text'] } },
+    }, required: ['project', 'comments'] },
+  },
+  {
+    name: 'jimmy_review_reply',
+    description: 'Reply to a review comment in Jimmy, and/or mark it resolved or open again.',
+    inputSchema: { type: 'object', properties: { project: { type: 'string' }, comment_id: { type: 'string' }, text: { type: 'string' }, resolve: { type: 'boolean' }, author: { type: 'string' } }, required: ['project', 'comment_id'] },
+  },
+  {
+    name: 'jimmy_export',
+    description: "Export a sequence of a project (an H.264 MP4, which also becomes a new version in the Review tab). It runs in the background: check it with jimmy_job. share: true also puts the file on a private link for 3 days (for Slack, Frame.io or Drive; at most 500 MB).",
+    inputSchema: { type: 'object', properties: { project: { type: 'string' }, sequence: { type: 'string', description: 'Sequence name (default: the main one)' }, quality: { type: 'string', enum: ['draft', 'standard', 'high'], description: 'default high' }, share: { type: 'boolean' } }, required: ['project'] },
+  },
+  {
+    name: 'jimmy_job',
+    description: 'How an export is going: status, progress, time left, the file, and the share link once it is uploaded.',
+    inputSchema: { type: 'object', properties: { project: { type: 'string' }, job_id: { type: 'string' } }, required: ['project', 'job_id'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'jimmy_activity',
+    description: 'What Jimmy is doing right now: exports with progress, preview files, motion graphics, pre-rendering, Claude chats working or waiting, and their background tasks.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'jimmy_notes',
+    description: "Notes the user left for you in Jimmy's phone app (newest last). Unread ones are marked read.",
+    inputSchema: { type: 'object', properties: { all: { type: 'boolean', description: 'Also the ones already read' } } },
+  },
+  {
+    name: 'jimmy_notify_phone',
+    description: "Send a message to the user's phone through Jimmy's phone app (shown under Duet, with a notification): what you did, a link, a question.",
+    inputSchema: { type: 'object', properties: { title: { type: 'string' }, text: { type: 'string' }, project: { type: 'string', description: 'Optional: the project it is about' } }, required: ['title'] },
+  },
+  {
+    name: 'jimmy_result',
+    description: 'The answer to an earlier request that Jimmy had not finished when it returned (it gave its number).',
+    inputSchema: { type: 'object', properties: { request: { type: 'number' } }, required: ['request'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
     name: 'jimmy_answer',
     description: 'Answer a question or permission request from Claude inside Jimmy (a message of kind "ask"). Only while remote control is on in Jimmy.',
     inputSchema: { type: 'object', properties: { message_id: { type: 'number' }, decision: { type: 'string', enum: ['allow', 'deny', 'answer'], description: 'allow / deny a permission, or answer a question' }, text: { type: 'string', description: 'The answer (for "answer"), or a note with a denial' } }, required: ['message_id', 'decision'] },
@@ -57,6 +123,7 @@ export async function mcp(relay, req, url, raw) {
   const fromPath = /^\/mcp\/([a-f0-9]+\.[a-f0-9]+)$/.exec(url.pathname)?.[1];
   const bearer = /^Bearer (\S+)$/.exec(req.headers.get('authorization') || '')?.[1];
   const key = await keyBoxes(relay, bearer || fromPath);
+  relay.origin = url.origin; // (a push's VAPID subject)
   if (!key) return reply(401, { error: 'Not signed in: use the connector key from Jimmy › Settings › Phone' });
   if (req.method === 'GET') return reply(405, { error: 'No event stream here: POST JSON-RPC messages' }, { allow: 'POST' });
   if (req.method === 'DELETE') return reply(200, { ok: true });
@@ -167,5 +234,58 @@ async function call(relay, key, name, a) {
     const r = relay.command(box, { type: decision, mid: Number(a.message_id), text: a.text || '' }, 'duet');
     return text(`Passed to Jimmy (command #${r.id}).`);
   }
+  if (name === 'jimmy_activity') {
+    const parts = boxes.map((box) => {
+      const act = (() => { try { return JSON.parse(box.activity || 'null'); } catch { return null; } })();
+      const head = boxes.length > 1 ? `${box.label} account: ` : '';
+      if (!box.remote) return `${head}remote control is off (no activity is reported)`;
+      if (!act?.items?.length) return `${head}nothing running${box.activity_at ? ` (as of ${when(box.activity_at)})` : ''}`;
+      return `${head}as of ${when(box.activity_at)}\n` + act.items.map((x) => `- ${x.text}${x.progress != null ? ` (${Math.round(x.progress * 100)}%)` : ''}${x.detail ? `: ${x.detail}` : ''}`).join('\n');
+    });
+    return text(parts.join('\n\n'));
+  }
+  if (name === 'jimmy_notes') {
+    const notes = boxes.flatMap((box) => relay.rows(`SELECT id, at, text, read FROM notes WHERE mailbox = ?${a.all ? '' : ' AND read = 0'} ORDER BY id`, box.id).map((x) => ({ ...x, box })));
+    for (const x of notes) if (!x.read) relay.sql.exec('UPDATE notes SET read = 1 WHERE id = ?', x.id);
+    if (!notes.length) return text(a.all ? 'No notes from the phone.' : 'No new notes from the phone.');
+    return text(notes.sort((x, y) => x.at - y.at).map((x) => `${when(x.at)}${boxes.length > 1 ? ` (${x.box.label})` : ''}: ${x.text}`).join('\n'));
+  }
+  if (name === 'jimmy_notify_phone') {
+    let box = boxes.find((b) => relay.row('SELECT 1 AS x FROM phones WHERE mailbox = ?', b.id)) || boxes[0];
+    let pid = null, project = '';
+    if (a.project) { const f = findProject(boxes, a.project); box = f.box; pid = f.project.id; project = f.project.name; }
+    const r = await relay.post(box, { kind: 'duet', cat: 'duet', title: String(a.title || '').slice(0, 200), body: String(a.text || '').slice(0, 1000), detail: String(a.text || '').length > 300 ? a.text : '', project, pid }, new URL(relay.origin));
+    return text(r.pushed ? 'Sent to the phone.' : 'Saved for the phone (it has no notifications on, so it shows when the app is opened).');
+  }
+  if (name === 'jimmy_result') {
+    const c = relay.row('SELECT id, mailbox, status, result, data FROM commands WHERE id = ?', Number(a.request));
+    if (!c || !boxes.some((b) => b.id === c.mailbox)) throw new Error(`No request #${a.request}`);
+    return answer(c);
+  }
+  // the rest is asked of Jimmy, for one project
+  const QUERY = { jimmy_project: 'info', jimmy_frames: 'frames', jimmy_review: 'review-list', jimmy_review_add: 'review-add', jimmy_review_reply: 'review-reply', jimmy_export: 'export', jimmy_job: 'job' };
+  if (QUERY[name]) {
+    const { box, project } = findProject(boxes, a.project);
+    const { project: _p, ...args } = a;
+    const r = relay.command(box, { type: QUERY[name], pid: project.id, args }, 'duet');
+    const c = await relay.waitFor(r.id, name === 'jimmy_frames' ? 45000 : 25000);
+    return answer(c);
+  }
   throw new Error(`Unknown tool ${name}`);
+}
+
+// a command's answer as tool output (frames as images)
+function answer(c) {
+  if (!c) throw new Error('That request is gone');
+  if (c.status === 'queued' || c.status === 'taken') return text(`Jimmy is still on it (request #${c.id}): ask again with jimmy_result in a little while.`);
+  if (c.status === 'dropped') throw new Error(c.result || 'Jimmy did not pick it up');
+  let data = null;
+  try { data = c.data ? JSON.parse(c.data) : null; } catch { /* none */ }
+  if (c.status === 'failed') throw new Error(data?.text || c.result || 'It did not work');
+  const content = [{ type: 'text', text: data?.text || c.result || 'Done.' }];
+  for (const f of data?.frames || []) {
+    content.push({ type: 'text', text: f.label });
+    content.push({ type: 'image', data: f.jpeg, mimeType: 'image/jpeg' });
+  }
+  return { content };
 }

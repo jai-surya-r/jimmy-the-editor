@@ -23,7 +23,8 @@ import { agentStatus, installAgent, installJob, makeGlobal, startCodexLogin, cod
 import { aeCall, aeLive } from './aehost.js';
 import { missingMedia, relinkMedia } from './relink.js';
 import { listAccounts, addProfile, removeProfile, startLogin, getLogin, sendLoginCode, cancelLogin, cancelAllLogins, signOut } from './accounts.js';
-import { initPhone, phoneState, setPhone, setRemote, remoteState, checkRelay, pairPhone, phonesOf, removePhone, forgetBox, testPhone, phoneNotify, connectorFor, removeConnector, connectorAll, removeConnectorAll, accountKey } from './phone.js';
+import { initPhone, phoneState, setPhone, setRemote, remoteState, checkRelay, pairPhone, phonesOf, removePhone, forgetBox, testPhone, phoneNotify, connectorFor, removeConnector, connectorAll, removeConnectorAll, accountKey, accountLabel, shareFile } from './phone.js';
+import { createRemote } from './remote.js';
 import { MotionService, MOTION_CDNS, injectRuntime, decodeCfg, readConfigBlock, mergedParams, runtimeFile } from './motion.js';
 import { parseCodeValues, parseCssVars, applyCodeValues } from './motionparse.js';
 import { listKits, createKit, addKitFile, removeKitFile, kitPath, kitLaunch } from './kits.js';
@@ -86,7 +87,7 @@ const chats = new ChatManager({
   linkOf: (id, sessionId, linkSeq) => { const h = projects.handles.get(id); return h ? linkedSequence(h, sessionId) || (linkSeq && h.doc?.sequences.find((x) => x.id === linkSeq)) || null : null; },
   // a chat learned its session id: link it if it was started for a sequence, or carry its link over to the new id
   // messages to the phone (Settings › Phone): Claude needs you, or ended a reply
-  onEvent: (s, kind, info) => chatToPhone(s, kind, info),
+  onEvent: (s, kind, info) => remote.chatToPhone(s, kind, info),
   onSession: async (s, prev) => {
     const h = projects.handles.get(s.projectId);
     if (!h) return;
@@ -117,7 +118,8 @@ budget.start();
 // can turn itself on while you're away from Jimmy, measured by the last click or key
 initPhone({
   lastInput: () => budget.lastInput,
-  onCommand: (cmd, key) => phoneCommand(cmd, key),
+  onCommand: (cmd, key) => remote.command(cmd, key),
+  activityOf: (key) => remote.activityOf(key),
   projectsOf: async (key) => (await projects.list({ all: true })).filter((p) => accountKey(accountFor(p.id)) === key).slice(0, 60).map((p) => ({ id: p.id, name: p.name })),
   onChange: (state) => emitAll({ type: 'remote', ...state }),
 });
@@ -173,15 +175,9 @@ budget.onChange((info) => {
   if (info.battery !== onBattery) { onBattery = info.battery; prerender.scheduleAll(); }
 });
 renders.onExport = (projectId) => prerender.schedule(projectId, 500, true); // an export may have rendered chunks too
-// an export finished or failed: a message to the phone paired with the project's Claude account (Settings › Phone)
-renders.onFinished = (job) => {
-  if (job.opts?.quiet || (job.kind !== 'video' && job.kind !== 'audio') || job.status === 'canceled') return;
-  const secs = Math.round(((job.finishedAt || Date.now()) - job.createdAt) / 1000);
-  const took = secs >= 60 ? `${Math.floor(secs / 60)} min ${secs % 60} s` : `${secs} s`;
-  phoneNotify({ account: accountFor(job.projectId), event: 'exports', project: projectName(job.projectId), pid: job.projectId,
-    kind: job.status === 'done' ? 'done' : 'failed', title: `${job.status === 'done' ? 'Export finished' : 'Export failed'}: ${job.label}`,
-    body: job.status === 'done' ? `Took ${took}${job.output ? ` · ${path.basename(job.output)}` : ''}` : String(job.error || 'Unknown error').slice(0, 300) });
-};
+// an export finished or failed: a message to the phone paired with the project's Claude account (Settings › Phone),
+// with a share link when the phone or Claude Duet asked for one (server/remote.js)
+renders.onFinished = (job) => { remote.exportFinished(job).catch((err) => console.warn('[remote] export message:', err.message)); };
 // The project list changed (created, opened from a folder, deleted): open Home pages reload it.
 let projectsTimer = null;
 function projectsChanged() {
@@ -216,68 +212,10 @@ function accountFor(id) {
   if (id in acc) return acc[id] || null;
   return getConfig().claudeConfigDir || process.env.CLAUDE_CONFIG_DIR || null;
 }
-// A Claude chat needs the person (a question or a permission) or ended a reply: a message to the phone paired with the
-// account the chat runs on (while remote control is on). The message carries what the phone needs to answer it or to
-// send it on to that chat.
-const projectName = (id) => { const h = projects.handles.get(id); return h ? h.doc?.name || path.basename(h.dir) : ''; };
-function chatToPhone(s, kind, info) {
-  if (s.agent === 'codex') return;
-  const project = projectName(s.projectId);
-  const account = 'configDir' in s ? s.configDir : accountFor(s.projectId);
-  if (kind === 'ask') {
-    const inp = info.input || {};
-    const question = info.tool === 'AskUserQuestion' ? inp.questions?.[0]?.question : '';
-    const what = question || info.description || (inp.command ? `Wants to run: ${String(inp.command).slice(0, 200)}` : inp.file_path ? `Wants to use ${info.tool} on ${path.basename(String(inp.file_path))}` : `Wants to use ${info.tool}`);
-    const options = info.tool === 'AskUserQuestion' ? (inp.questions?.[0]?.options || []).map((o) => String(o.label || '')).filter(Boolean).slice(0, 6) : [];
-    phoneNotify({ account, event: 'ask', kind: 'ask', project, pid: s.projectId, ref: { rid: info.rid, tool: info.tool, sessionId: s.sessionId || null, options }, title: `Claude needs you: ${info.title}`, body: what });
-    return;
-  }
-  phoneNotify({ account, event: 'chatDone', kind: kind === 'error' ? 'failed' : 'chat', project, pid: s.projectId, ref: { sessionId: s.sessionId || null },
-    title: `${kind === 'error' ? 'Claude stopped with an error' : 'Claude finished'}: ${info.title}`, body: String(info.text || '').slice(0, 400) });
-}
-// A command from the phone or Claude Duet (server/phone.js), for a project of the account whose mailbox it came
-// through: send something to the project's Claude (the chat the message came from, else the project's chat, started if
-// needed), or answer what Claude asked. → { ok, result, state }
-async function phoneCommand(cmd, key) {
-  const h = cmd.pid && await projects.get(cmd.pid).catch(() => null);
-  if (!h) return { ok: false, result: 'That project was not found in Jimmy' };
-  const id = h.id;
-  if (accountKey(accountFor(id)) !== key) return { ok: false, result: 'That project uses another Claude account' };
-  const ref = cmd.message?.ref || {};
-  if (cmd.type === 'send') {
-    const about = cmd.message ? `${cmd.message.title}${cmd.message.body ? `\n${cmd.message.body}` : ''}` : '';
-    const text = cmd.text && about ? `${cmd.text}\n\n(About this message from Jimmy: ${about})`
-      : cmd.text || `Please take this over (sent from my phone):\n\n${about}`;
-    const kit = await kitLaunch(h.doc?.ip).catch(() => null);
-    let s = null;
-    if (ref.sessionId && agentFor(id) !== 'codex' && !(chats.info(id).running && chats.info(id).sessionId === ref.sessionId)) {
-      s = chats.find(id, ref.sessionId) || chats.startBackground(id, h.dir, { sessionId: ref.sessionId, configDir: accountFor(id), kit });
-    }
-    if (!s) {
-      if (!chats.info(id).running) chats.start(id, h.dir, { mode: 'continue', configDir: accountFor(id), kit, agent: agentFor(id) });
-      s = chats.sessions.get(id);
-    }
-    if (!s?.running) return { ok: false, result: "Claude couldn't be started for that project" };
-    if (s.busy || s.compacting || s.afterCompact) return { ok: false, result: 'Claude is still working on that project: send it again when it finishes' };
-    if (!chats.sendTo(s, text)) return { ok: false, result: 'Nothing to send' };
-    chats.emitLive(id);
-    return { ok: true, result: 'Sent to Claude', state: 'Sent to Claude' };
-  }
-  if (cmd.type === 'allow' || cmd.type === 'deny' || cmd.type === 'answer') {
-    const found = ref.rid && chats.pendingAsk(id, ref.rid);
-    if (!found) return { ok: false, result: 'Already answered at the computer (or that chat ended)', state: 'Answered at the computer' };
-    if (cmd.type === 'deny') { chats.respond(id, ref.rid, { behavior: 'deny', message: cmd.text ? `The user denied this from their phone: ${cmd.text}` : 'The user denied this from their phone.' }); return { ok: true, result: 'Denied', state: 'Denied' }; }
-    if (cmd.type === 'answer') {
-      const input = found.req.input || {};
-      const answers = Object.fromEntries((input.questions || []).slice(0, 1).map((q) => [q.question, cmd.text]));
-      chats.respond(id, ref.rid, { behavior: 'allow', updatedInput: { ...input, answers } });
-      return { ok: true, result: 'Answered', state: `Answered: ${String(cmd.text).slice(0, 40)}` };
-    }
-    chats.respond(id, ref.rid, { behavior: 'allow' });
-    return { ok: true, result: 'Allowed', state: 'Allowed' };
-  }
-  return { ok: false, result: 'Unknown command' };
-}
+// Remote control's work (server/remote.js): commands from the phone and Claude Duet (tasks for Claude, answers, project
+// details, frames, review comments, exports with share links), the messages chats and exports send to the phone, and
+// the phone's Activity list.
+const remote = createRemote({ projects, renders, chats, media, motion, prerender, accountFor, agentFor: (id) => agentFor(id), kitLaunch, phoneNotify, shareFile, accountKey, accountLabel });
 async function setProjectAccount(id, dir) {
   await updateConfig({ projectAccounts: { ...(getConfig().projectAccounts || {}), [id]: dir || null } });
 }

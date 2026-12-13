@@ -4,9 +4,11 @@
 // notifies, and can send a message on to Claude, or answer what Claude asks. Claude Duet can do the same through the
 // relay's connector (/mcp, one key per mailbox).
 //
-// Remote control is on or off (the phone button on the top bar, or Settings › Phone). Off: Jimmy doesn't talk to the
-// relay at all (no messages, no heartbeat, no commands). On: messages go, and commands are picked up every few
-// seconds. It can also turn itself on after a few minutes away from Jimmy and off at the next click or key.
+// Remote control is on or off (the phone button on the top bar, Settings › Phone, or the phone app). On: messages go,
+// and one request every 5 s (for every account at once) picks up commands and says what Jimmy is doing (exports,
+// Claude working, …, sent when it changed). Off: nothing is sent; only if "turn on from the phone" is allowed does
+// Jimmy ask every 30 s whether the phone wants it on (that request carries nothing else). It can also turn itself on
+// after a few minutes away from Jimmy and off at the next click or key.
 //
 // One mailbox per Claude account: a project's messages go to the mailbox of the account that project uses, and a
 // command only reaches projects of that account.
@@ -15,6 +17,7 @@
 //     relay: 'https://jimmy-relay.<name>.workers.dev', setupKey: '…',   (from relay/deploy.mjs)
 //     remote: false, remoteAuto: false,   on, and whether it turned itself on
 //     autoAway: false, awayMin: 3,        turn on by itself after awayMin minutes without a click or key in Jimmy
+//     phoneOn: true,                      the phone app may turn it on (Jimmy asks every 30 s while it is off)
 //     events: { exports, chatDone, ask }, which kinds of message are sent
 //     boxes: { [account key]: { mailbox, key, label, connector } },
 //     duetAll: '<hub id>.<hub key>',     one Claude Duet connector for every account (each task goes to the account
@@ -31,9 +34,10 @@ import { listClaudeProfiles } from './terminals.js';
 
 const OUTBOX_FILE = path.join(DATA_DIR, 'phone-outbox.json');
 const HEARTBEAT_MS = 5 * 60 * 1000;
-const POLL_MS = 8000; // commands from the phone, while remote control is on (about 10,000 requests a day of 100,000)
+const POLL_MS = 5000; // commands and activity, while remote control is on (17,000 requests a day if on all day, of 100,000)
+const STANDBY_MS = Number(process.env.JIMMY_PHONE_STANDBY_MS) || 30000; // while off: does the phone want it on? (2,900 a day)
 const KEEP_MS = 2 * 86400000; // a message that couldn't go out for 2 days is dropped
-const DEFAULTS = { relay: '', setupKey: '', remote: false, remoteAuto: false, autoAway: false, awayMin: 3, events: { exports: true, chatDone: true, ask: true }, boxes: {} };
+const DEFAULTS = { relay: '', setupKey: '', remote: false, remoteAuto: false, autoAway: false, awayMin: 3, phoneOn: true, events: { exports: true, chatDone: true, ask: true }, boxes: {} };
 
 const DEFAULT_DIR = path.join(os.homedir(), '.claude');
 export const accountKey = (dir) => path.resolve(dir || DEFAULT_DIR).toLowerCase();
@@ -57,7 +61,10 @@ let hooks = {
   onCommand: async () => ({ ok: false, result: 'Jimmy is not ready' }), // (command, account key) → { ok, result, state }
   projectsOf: async () => [], // account key → [{ id, name }] for the connector and the phone
   onChange: () => {}, // remote control went on or off: (state)
+  activityOf: () => null, // account key → { items: [{ kind, text, detail, progress, project }] } (what Jimmy is doing)
 };
+const sentActivity = new Map(); // mailbox id → the activity last sent (JSON)
+let standbyTimer = null;
 const phones = new Map(); // account key → [{ id, name, created, lastSeen, push }] from the last hello
 const errors = new Map(); // account key → the last error talking to the relay for that mailbox
 let outbox = [];
@@ -74,8 +81,9 @@ export function initPhone(h = {}) {
   outbox = (readJsonSafe(OUTBOX_FILE, []) || []).filter((m) => Date.now() - m.at < KEEP_MS);
   const c = phoneConfig();
   // turned on by itself before Jimmy closed: off again (nobody is away from a Jimmy that just started)
-  if (c.remote && c.remoteAuto) savePhone({ remote: false, remoteAuto: false }).catch(() => {});
+  if (c.remote && c.remoteAuto) savePhone({ remote: false, remoteAuto: false }).then(() => syncStandby()).catch(() => {});
   else if (c.remote) startRemote();
+  else syncStandby();
   if (!c.remote || c.remoteAuto) outbox = [];
   clearInterval(awayTimer);
   awayTimer = setInterval(checkAway, 15000);
@@ -117,7 +125,7 @@ export async function phoneState({ refresh = false } = {}) {
   const accounts = [...profiles()].map(([key, dir]) => ({ key, dir, label: c.boxes[key]?.label || accountLabel(dir), paired: !!c.boxes[key], connector: !!c.boxes[key]?.connector, phones: phones.get(key) || [], error: errors.get(key) || null }));
   // a mailbox whose account folder is gone still shows (so it can be removed)
   for (const [key, b] of Object.entries(c.boxes)) if (!accounts.some((a) => a.key === key)) accounts.push({ key, dir: null, label: b.label, paired: true, connector: !!b.connector, phones: phones.get(key) || [], error: errors.get(key) || null, missing: true });
-  return { relay: c.relay, hasSetupKey: !!c.setupKey, duetAll: !!c.duetAll, ...remoteState(), autoAway: c.autoAway, awayMin: c.awayMin, events: c.events, accounts, queued: outbox.length };
+  return { relay: c.relay, hasSetupKey: !!c.setupKey, duetAll: !!c.duetAll, ...remoteState(), phoneOn: c.phoneOn, autoAway: c.autoAway, awayMin: c.awayMin, events: c.events, accounts, queued: outbox.length };
 }
 
 export async function setPhone(body = {}) {
@@ -130,10 +138,16 @@ export async function setPhone(body = {}) {
   }
   if (typeof body.setupKey === 'string' && body.setupKey.trim()) patch.setupKey = body.setupKey.trim();
   if (typeof body.autoAway === 'boolean') patch.autoAway = body.autoAway;
+  if (typeof body.phoneOn === 'boolean') patch.phoneOn = body.phoneOn;
   if (Number(body.awayMin) > 0) patch.awayMin = Math.min(120, Math.round(Number(body.awayMin)));
   if (body.events && typeof body.events === 'object') patch.events = { ...c.events, ...Object.fromEntries(Object.entries(body.events).filter(([k]) => k in DEFAULTS.events).map(([k, v]) => [k, !!v])) };
   await savePhone(patch);
   if (typeof body.remote === 'boolean') await setRemote(body.remote);
+  if ('phoneOn' in patch) {
+    syncStandby();
+    // the relay learns at once whether the phone may turn it on (it says why not, if not)
+    await Promise.all(Object.values(phoneConfig().boxes).map((box) => relay('/api/desk/hello', { method: 'POST', box, body: { standby: patch.phoneOn } }).catch(() => {})));
+  }
   return phoneState();
 }
 
@@ -149,7 +163,9 @@ export async function setRemote(on, { auto = false } = {}) {
     stopRemote();
     outbox = [];
     saveOutbox();
-    await Promise.all(Object.values(c.boxes).map((box) => relay('/api/desk/hello', { method: 'POST', box, body: { remote: false } }).catch(() => {})));
+    sentActivity.clear();
+    await Promise.all(Object.values(c.boxes).map((box) => relay('/api/desk/hello', { method: 'POST', box, body: { remote: false, standby: !!c.phoneOn } }).catch(() => {})));
+    syncStandby();
   }
   try { hooks.onChange(remoteState()); } catch { /* the editor tells the windows */ }
   return remoteState();
@@ -157,6 +173,8 @@ export async function setRemote(on, { auto = false } = {}) {
 
 function startRemote() {
   stopRemote();
+  clearInterval(standbyTimer); standbyTimer = null;
+  sentActivity.clear();
   beat = setInterval(() => heartbeat().catch(() => {}), HEARTBEAT_MS);
   poller = setInterval(() => poll().catch(() => {}), POLL_MS);
   beat.unref?.(); poller.unref?.();
@@ -166,6 +184,16 @@ function startRemote() {
 function stopRemote() {
   clearInterval(beat); clearInterval(poller); clearTimeout(retryTimer);
   beat = poller = retryTimer = null;
+}
+// off, and the phone may turn it on: ask every 30 s (nothing else is sent); otherwise nothing at all
+function syncStandby() {
+  const c = phoneConfig();
+  const want = !c.remote && c.phoneOn && !!c.relay && Object.keys(c.boxes).length > 0;
+  if (want && !standbyTimer) {
+    standbyTimer = setInterval(() => poll().catch(() => {}), STANDBY_MS);
+    standbyTimer.unref?.();
+    setTimeout(() => poll().catch(() => {}), 3000).unref?.();
+  } else if (!want && standbyTimer) { clearInterval(standbyTimer); standbyTimer = null; }
 }
 
 // away from Jimmy for awayMin minutes: on by itself (if asked); back (a click or key): off again
@@ -328,7 +356,7 @@ async function heartbeat() {
   for (const [key, box] of Object.entries(c.boxes)) {
     try {
       const projects = await hooks.projectsOf(key).catch(() => undefined);
-      const r = await relay('/api/desk/hello', { method: 'POST', box, body: { label: box.label, remote: true, projects } });
+      const r = await relay('/api/desk/hello', { method: 'POST', box, body: { label: box.label, remote: true, standby: !!c.phoneOn, projects } });
       phones.set(key, r.phones);
       errors.delete(key);
       if (outbox.length && !flushing) { retryMs = 5000; flush(); } // the relay answers again: what waited goes now
@@ -336,22 +364,43 @@ async function heartbeat() {
   }
 }
 
-// the commands the phone (or Claude Duet) left for this computer
+// One request for every account: the commands the phone (or Claude Duet) left, and what Jimmy is doing (each
+// account's activity, sent when it changed). While remote control is off (standby) only a "turn on" comes back.
 async function poll() {
   const c = phoneConfig();
-  if (polling || !c.relay || !c.remote) return;
+  const mode = c.remote ? 'on' : 'standby';
+  if (polling || !c.relay || (!c.remote && !c.phoneOn)) return;
+  const entries = Object.entries(c.boxes);
+  if (!entries.length) return;
   polling = true;
   try {
-    for (const [key, box] of Object.entries(c.boxes)) {
-      let cmds = [];
-      try { cmds = (await relay('/api/desk/commands', { box })).commands || []; errors.delete(key); } catch (err) { errors.set(key, err.message); continue; }
-      for (const cmd of cmds) {
-        let r;
+    const activity = {};
+    if (mode === 'on') {
+      for (const [key, box] of entries) {
+        let act = null;
+        try { act = hooks.activityOf(key); } catch (err) { console.warn('[phone] activity:', err.message); }
+        const j = JSON.stringify(act);
+        if (sentActivity.get(box.mailbox) !== j) activity[box.mailbox] = act;
+      }
+    }
+    let r;
+    try {
+      r = await relay('/api/desk/poll', { method: 'POST', body: { boxes: entries.map(([, b]) => `${b.mailbox}.${b.key}`), mode, activity } });
+    } catch (err) { for (const [key] of entries) errors.set(key, err.message); return; }
+    for (const [id, act] of Object.entries(activity)) sentActivity.set(id, JSON.stringify(act));
+    for (const [key, box] of entries) {
+      const got = r.boxes?.[box.mailbox];
+      if (!got || got.error) { errors.set(key, got?.error || 'No answer for this mailbox'); continue; }
+      errors.delete(key);
+      for (const cmd of got.commands || []) {
+        let res;
         try {
-          r = cmd.type === 'remote-off' ? (await setRemote(false), { ok: true, result: 'Remote control turned off' }) : await hooks.onCommand(cmd, key);
-        } catch (err) { r = { ok: false, result: err.message }; }
-        if (cmd.type === 'remote-off') { await relay(`/api/desk/commands/${cmd.id}`, { method: 'POST', box, body: r }).catch(() => {}); return; }
-        await relay(`/api/desk/commands/${cmd.id}`, { method: 'POST', box, body: r }).catch(() => {});
+          if (cmd.type === 'remote-on') res = (await setRemote(true), { ok: true, result: 'Remote control turned on' });
+          else if (cmd.type === 'remote-off') res = (await setRemote(false), { ok: true, result: 'Remote control turned off' });
+          else res = await hooks.onCommand(cmd, key);
+        } catch (err) { res = { ok: false, result: err.message }; }
+        await relay(`/api/desk/commands/${cmd.id}`, { method: 'POST', box, body: res }).catch((err) => console.warn('[phone] answer:', err.message));
+        if (cmd.type === 'remote-off') return;
       }
     }
   } finally { polling = false; }
@@ -361,14 +410,15 @@ export const isAway = () => Date.now() - (hooks.lastInput() || 0) > phoneConfig(
 
 // A message for the phone paired with this account, while remote control is on and this kind is switched on.
 // → true when queued
-//   { account: config dir (null: the default), event: 'exports' | 'chatDone' | 'ask', kind, project, pid, ref, title, body }
-export function phoneNotify({ account, event, kind = 'info', project = '', pid = null, ref = null, title, body = '' }) {
+//   { account: config dir (null: the default), event: 'exports' | 'chatDone' | 'ask', kind, cat, project, pid, ref,
+//     title, body (short), detail (the whole text, shown when the message is opened) }
+export function phoneNotify({ account, event, kind = 'info', cat = null, project = '', pid = null, ref = null, title, body = '', detail = '' }) {
   const c = phoneConfig();
   if (!c.relay || !c.remote || !title) return false;
   if (event && c.events[event] === false) return false;
   const key = accountKey(account);
   if (!c.boxes[key]) return false;
-  outbox.push({ box: key, kind, project: String(project || '').slice(0, 120), pid, ref, title: String(title).slice(0, 200), body: String(body || '').slice(0, 1000), at: Date.now() });
+  outbox.push({ box: key, kind, cat, project: String(project || '').slice(0, 120), pid, ref, title: String(title).slice(0, 200), body: String(body || '').slice(0, 1000), detail: String(detail || '').slice(0, 30000), at: Date.now() });
   if (outbox.length > 200) outbox.splice(0, outbox.length - 200);
   saveOutbox();
   flush();
@@ -388,7 +438,7 @@ async function flush() {
       try {
         // sent late (the relay couldn't be reached): say when it happened
         const late = Date.now() - m.at > 120000 ? `${m.body ? '\n' : ''}(at ${new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})` : '';
-        await relay('/api/desk/messages', { method: 'POST', box, body: { kind: m.kind, project: m.project, pid: m.pid, ref: m.ref, title: m.title, body: m.body + late } });
+        await relay('/api/desk/messages', { method: 'POST', box, body: { kind: m.kind, cat: m.cat, project: m.project, pid: m.pid, ref: m.ref, title: m.title, body: m.body + late, detail: m.detail } });
         errors.delete(m.box);
         outbox.shift();
       } catch (err) {
@@ -407,6 +457,34 @@ async function flush() {
     retryTimer.unref?.();
     retryMs = Math.min(retryMs * 2, 2 * 60000);
   } else retryMs = 5000;
+}
+
+// Put a file (an export) on a share link on the relay, through this account's mailbox → { url, expires }.
+// onProgress(0..1) as the pieces go.
+export async function shareFile(account, file, { name, type = 'video/mp4', onProgress } = {}) {
+  const fs = await import('node:fs');
+  const box = phoneConfig().boxes[accountKey(account)];
+  if (!box) throw httpError(400, "This project's account has no mailbox on the relay (Settings › Phone)");
+  const size = (await fs.promises.stat(file)).size;
+  const f = await relay('/api/desk/files', { method: 'POST', box, body: { name: name || path.basename(file), size, type } });
+  const base = phoneConfig().relay;
+  const fh = await fs.promises.open(file, 'r');
+  try {
+    for (let n = 0; n < f.pieces; n++) {
+      const len = Math.min(f.chunk, size - n * f.chunk);
+      const buf = Buffer.alloc(len);
+      await fh.read(buf, 0, len, n * f.chunk);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const res = await fetch(`${base}/api/desk/files/${f.id}/${n}`, { method: 'PUT', headers: { authorization: `Bearer ${box.mailbox}.${box.key}`, 'content-type': 'application/octet-stream' }, body: buf, signal: AbortSignal.timeout(120000) });
+          if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `The relay answered ${res.status}`);
+          break;
+        } catch (err) { if (attempt >= 3) throw err; await new Promise((r) => setTimeout(r, 2000 * (attempt + 1))); }
+      }
+      onProgress?.((n + 1) / f.pieces);
+    }
+  } finally { await fh.close(); }
+  return relay(`/api/desk/files/${f.id}/done`, { method: 'POST', box });
 }
 
 // test hooks

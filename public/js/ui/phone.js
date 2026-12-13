@@ -1,6 +1,7 @@
 // Remote control (the phone button on the top bar, and Settings › Phone): messages from Jimmy to your phone (an export
 // finished or failed, Claude finished a task or needs you), and from the phone back to Claude, through your own relay
-// (relay/ in the repository: a free Cloudflare Worker you deploy once). Off: Jimmy doesn't talk to the relay at all.
+// (relay/ in the repository: a free Cloudflare Worker you deploy once). Off: Jimmy sends nothing (it only asks every
+// 30 s whether the phone wants it on, if that is allowed).
 // Each Claude account has its own mailbox, so a phone paired with one account only gets that account's projects. Claude
 // Duet can use the same mailbox as a custom connector.
 import { html, Modal, Button, Icon, IconButton, Toggle } from './common.js';
@@ -134,7 +135,7 @@ export function PhoneDialog({ close, onBack }) {
   return html`<${Modal} title="Phone" onClose=${done} width=${600} class="phone-dialog"
     footer=${html`<div class="dialog-hint">${st?.queued ? `${st.queued} message${st.queued > 1 ? 's' : ''} waiting for the relay` : ''}</div><div class="spacer"></div><${Button} kind="primary" onClick=${done}>${onBack ? 'Back to Settings' : 'Done'}</${Button}>`}>
     <div class="form">
-      <div class="dialog-hint">While remote control is on, Jimmy sends a message to your phone when an export finishes or fails, when Claude finishes a task, and when Claude needs you, and from the phone you can send a message on to Claude (with what to do) or answer it. Everything goes through your own relay (a small free service on your Cloudflare account) to Jimmy's phone app, which you add to the phone's home screen. Nothing on this computer is opened to the internet. While it is off, Jimmy doesn't talk to the relay at all.</div>
+      <div class="dialog-hint">While remote control is on, Jimmy sends a message to your phone when an export finishes or fails, when Claude finishes a task, and when Claude needs you, and from the phone you can send Claude a task, answer it, see what Jimmy is doing, ask for a project's details or frames, and export with a share link. Everything goes through your own relay (a small free service on your Cloudflare account) to Jimmy's phone app, which you add to the phone's home screen. Nothing on this computer is opened to the internet. While it is off, Jimmy sends nothing.</div>
       ${error ? html`<div class="error-box">${error}</div>` : null}
       <div class="field"><span>Relay</span>
         <input class="input" placeholder="https://jimmy-relay.<your name>.workers.dev" value=${relay} onInput=${(e) => setRelay(e.target.value)} onKeyDown=${(e) => e.stopPropagation()} />
@@ -142,22 +143,23 @@ export function PhoneDialog({ close, onBack }) {
           <input class="input" type="password" autocomplete="off" placeholder=${st?.hasSetupKey ? 'Setup key saved (paste a new one to change it)' : 'Setup key'} value=${setupKey} onInput=${(e) => setSetupKey(e.target.value)} onKeyDown=${(e) => e.stopPropagation()} />
           <${Button} icon="check" disabled=${busy === 'relay' || (relay.trim().replace(/\/+$/, '') === (st?.relay || '') && !setupKey.trim())} onClick=${saveRelay}>${busy === 'relay' ? 'Checking…' : 'Save'}</${Button}>
         </div>
-        <div class="dialog-hint">Set it up once: <code>npx wrangler login</code>, then <code>node relay/deploy.mjs</code> in Jimmy's folder (see relay/README.md). It writes the address and the setup key to a text file to paste here. The free Cloudflare plan is plenty: while remote control is on, Jimmy asks for the phone's commands every 8 seconds (about 11,000 requests a day per paired account if it stays on all day, of the 100,000 the free plan allows).</div>
+        <div class="dialog-hint">Set it up once: <code>npx wrangler login</code>, then <code>node relay/deploy.mjs</code> in Jimmy's folder (see relay/README.md). It writes the address and the setup key to a text file to paste here. The free Cloudflare plan is plenty: while remote control is on, Jimmy checks in every 5 seconds, for all accounts at once (about 17,000 requests a day if it stays on all day, of the 100,000 the free plan allows); while it is off but the phone may turn it on, every 30 seconds (about 2,900 a day).</div>
       </div>
       ${st ? html`
       <div class="field"><span>Remote control</span>
         <${Toggle} checked=${st.remote} onChange=${(v) => change({ remote: v })} label=${st.remote ? (st.auto ? 'On (turned itself on while you were away)' : 'On') : 'Off'} />
+        <${Toggle} checked=${st.phoneOn} onChange=${(v) => change({ phoneOn: v })} label="The phone can turn it on (Jimmy asks every 30 seconds while it is off)" />
         <${Toggle} checked=${st.autoAway} onChange=${(v) => change({ autoAway: v })} label=${`Turn on by itself after ${st.awayMin} minutes away from Jimmy (and off when I'm back)`} />
-        <div class="dialog-hint">Also on the top bar: the phone button. Away means no click or key in Jimmy.</div>
+        <div class="dialog-hint">Also on the top bar: the phone button. Away means no click or key in Jimmy. With the phone allowed to turn it on, the phone app shows Turn on, or says the laptop looks off when Jimmy hasn't been heard from.</div>
       </div>
       <div class="field"><span>What</span>
         <${Toggle} checked=${ev.exports} onChange=${(v) => change({ events: { exports: v } })} label="An export finished or failed" />
-        <${Toggle} checked=${ev.chatDone} onChange=${(v) => change({ events: { chatDone: v } })} label="Claude finished a task (with the start of its reply)" />
+        <${Toggle} checked=${ev.chatDone} onChange=${(v) => change({ events: { chatDone: v } })} label="Claude finished a task (a short summary; the whole reply and its progress when opened)" />
         <${Toggle} checked=${ev.ask} onChange=${(v) => change({ events: { ask: v } })} label="Claude needs you: a question or a permission" />
       </div>
       <div class="field"><span>Claude Duet</span>
         ${ready ? html`<${Connector} all connected=${st.duetAll} onChange=${() => load(false)} />` : html`<div class="muted">Save the relay address and setup key first.</div>`}
-        <div class="dialog-hint">Tell Claude Duet (on any one Claude account) what to do, and the Claude in Jimmy that the project uses does it. A connector for one account only is under that account below.</div>
+        <div class="dialog-hint">Tell Claude Duet (on any one Claude account) what to do, and the Claude in Jimmy that the project uses does it. Duet can also read a project's details and its Review tab, look at frames, add comments (from Frame.io, say) to the Review tab, and export with a share link to post on Slack or upload. A connector for one account only is under that account below.</div>
       </div>
       <div class="field"><span>Phones, per Claude account</span>
         ${!ready ? html`<div class="muted">Save the relay address and setup key first.</div>` : null}
