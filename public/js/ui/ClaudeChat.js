@@ -24,7 +24,10 @@ export const MODELS = [
 export const EFFORTS = [
   { value: '', label: 'Default' }, { value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' },
   { value: 'high', label: 'High' }, { value: 'xhigh', label: 'Extra high' }, { value: 'max', label: 'Max' },
+  // Codex's own levels (shown only for a model that lists them)
+  { value: 'ultra', label: 'Ultra' }, { value: 'persistent', label: 'Persistent' },
 ];
+const effortName = (v) => EFFORTS.find((e) => e.value === v)?.label || (v ? `${v[0].toUpperCase()}${v.slice(1)}` : 'Default');
 const ALL_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 // "claude-opus-5-5" / "claude-sonnet-4-5-20250929" → "Opus 5.5"
@@ -38,8 +41,8 @@ export function prettyModel(id) {
 // Grouped by family (Opus, Sonnet, Haiku…), keeping only each family's two newest versions; `keep` (the
 // saved choice) stays listed even if older.
 const FAMILY_ORDER = ['opus', 'fable', 'sonnet', 'haiku'];
-function modelOptions(list, keep = '') {
-  if (!list?.length) return MODELS;
+function modelOptions(list, keep = '', codex = false) {
+  if (!list?.length) return codex ? [{ value: '', displayName: 'Default', description: 'Your Codex default model', efforts: [] }] : MODELS;
   const all = list.map((x) => {
     const m = { ...x, description: (x.description || '').replace(/\s*·\s*\$.*$/, '') }; // drop the price list
     const resolved = m.resolvedModel ? prettyModel(m.resolvedModel) : '';
@@ -116,7 +119,7 @@ export function disposeChat(projectId) {
 // linkSequence: a new chat for that sequence (linked once it has started)
 export async function startChat(projectId, mode = 'new', sessionId, { linkSequence, restart } = {}) {
   const prefs = loadPref('chat.prefs', {});
-  return post(`/api/p/${projectId}/chat/start`, { mode, sessionId, linkSequence, restart, model: prefs.model || '', codexModel: prefs.codexModel || '', effort: prefs.effort || '', permissionMode: prefs.permissionMode || 'default' });
+  return post(`/api/p/${projectId}/chat/start`, { mode, sessionId, linkSequence, restart, model: prefs.model || '', codexModel: prefs.codexModel || '', effort: prefs.effort || '', codexEffort: prefs.codexEffort || '', permissionMode: prefs.permissionMode || 'default' });
 }
 
 // Send a prompt from elsewhere in the editor (starts or continues the chat on the server if needed). With a
@@ -125,7 +128,7 @@ export async function startChat(projectId, mode = 'new', sessionId, { linkSequen
 export async function sendChatPrompt(projectId, text, { sessionId, files, freshSequence } = {}) {
   chatSession(projectId);
   const prefs = loadPref('chat.prefs', {});
-  await post(`/api/p/${projectId}/chat/send`, { text, files, sessionId: sessionId || undefined, freshSequence: freshSequence || undefined, mode: 'continue', model: prefs.model || '', codexModel: prefs.codexModel || '', effort: prefs.effort || '', permissionMode: prefs.permissionMode || 'default' });
+  await post(`/api/p/${projectId}/chat/send`, { text, files, sessionId: sessionId || undefined, freshSequence: freshSequence || undefined, mode: 'continue', model: prefs.model || '', codexModel: prefs.codexModel || '', effort: prefs.effort || '', codexEffort: prefs.codexEffort || '', permissionMode: prefs.permissionMode || 'default' });
 }
 
 // Where a message from the editor goes: the chat linked to the sequence you're on (seqId, default the current
@@ -776,8 +779,8 @@ export function ClaudeChat({ tab, chatsCount, onNew, onContinue, onHistory }) {
   const codex = info?.agent === 'codex';
   const who = codex ? 'Codex' : 'Claude';
   const savedPrefs = loadPref('chat.prefs', {});
-  // Codex keeps its own model choice
-  const prefs = codex ? { ...savedPrefs, model: savedPrefs.codexModel || '' } : savedPrefs;
+  // Codex keeps its own model and effort choice
+  const prefs = codex ? { ...savedPrefs, model: savedPrefs.codexModel || '', effort: savedPrefs.codexEffort || '' } : savedPrefs;
   const mode = info?.permissionMode || prefs.permissionMode || 'default';
   const voice = useVoice((t) => setText(t));
   const pendingPerm = items.some((it) => it.kind === 'permission' && !answers.has(it.req.id));
@@ -858,7 +861,7 @@ export function ClaudeChat({ tab, chatsCount, onNew, onContinue, onHistory }) {
     else s.store.set({ info: { ...info } });
   };
   const setEffort = (v) => {
-    savePref('chat.prefs', { ...loadPref('chat.prefs', {}), effort: v });
+    savePref('chat.prefs', { ...loadPref('chat.prefs', {}), [codex ? 'codexEffort' : 'effort']: v });
     if (running) wsSend(s, { t: 'effort', effort: v });
     else s.store.set({ info: { ...info } });
   };
@@ -884,7 +887,7 @@ export function ClaudeChat({ tab, chatsCount, onNew, onContinue, onHistory }) {
   };
 
   const modeInfo = PERMISSION_MODES.find((m) => m.value === mode) || PERMISSION_MODES[0];
-  const models = modelOptions(info.models, prefs.model || '');
+  const models = modelOptions(info.models, prefs.model || '', codex);
   // while a chat runs, show the model it actually uses (the CLI reports e.g. claude-haiku-5-5)
   const live = running && info.model;
   const pref = models.find((m) => m.value === (prefs.model || ''));
@@ -892,9 +895,9 @@ export function ClaudeChat({ tab, chatsCount, onNew, onContinue, onHistory }) {
     : models.find((m) => m.value === live) || models.find((m) => m.value && m.resolvedModel === live)
     || (live ? { value: live, displayName: prettyModel(live), efforts: [] } : models[0]);
   const exactId = (running && info.model) || modelInfo.resolvedModel || '';
-  const effortList = modelInfo.efforts?.length ? modelInfo.efforts : ALL_EFFORTS;
+  const effortList = modelInfo.efforts?.length ? modelInfo.efforts : codex ? [] : ALL_EFFORTS;
   const effort = (running ? info.effort : prefs.effort) || '';
-  const effortLabel = EFFORTS.find((e) => e.value === effort)?.label;
+  const effortLabel = effortName(effort);
   const modelRow = (m) => html`<button class=${m === modelInfo ? 'is-on' : ''} onClick=${() => setModel(m.value)} title=${m.resolvedModel || m.value}>
     <span class="cc-model-text"><span>${m.displayName}</span>${m.description ? html`<small>${m.description}</small>` : null}</span>${m === modelInfo ? html`<${Icon} name="check" size=${13} />` : null}</button>`;
   const lastAssistant = [...items].reverse().find((it) => it.kind === 'assistant');

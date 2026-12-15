@@ -225,8 +225,12 @@ async function setProjectAccount(id, dir) {
 const autofixFor = (id) => (typeof getConfig().projectAutofix?.[id] === 'boolean' ? getConfig().projectAutofix[id] : null);
 // Which agent runs in the project's chat and terminal: 'claude' (default) or 'codex'.
 const agentFor = (id) => (getConfig().projectAgents?.[id] === 'codex' ? 'codex' : 'claude');
+// Switching puts an idle chat of the other agent aside, so the chat offers the new one (and its models) at once.
+// Returns true when the shown chat is still replying and keeps the old agent until it ends.
 async function setProjectAgent(id, agent) {
-  if (agent !== undefined && agent !== agentFor(id)) await updateConfig({ projectAgents: { ...(getConfig().projectAgents || {}), [id]: agent === 'codex' ? 'codex' : 'claude' } });
+  if (agent === undefined || (agent === 'codex' ? 'codex' : 'claude') === agentFor(id)) return false;
+  await updateConfig({ projectAgents: { ...(getConfig().projectAgents || {}), [id]: agent === 'codex' ? 'codex' : 'claude' } });
+  return chats.agentChanged(id);
 }
 // saved chats for the project's agent (Claude: from every account, see chathistory.js)
 const chatCount = (id, dir) => (agentFor(id) === 'codex' ? codexSessions(dir).length : projectChats(dir).length);
@@ -1104,8 +1108,8 @@ route('POST', '/api/p/:id/autofix', async (req, { id }) => {
 route('POST', '/api/p/:id/account', async (req, { id }) => {
   const body = await readJsonBody(req);
   if (body.configDir !== undefined) await setProjectAccount(id, body.configDir);
-  await setProjectAgent(id, body.agent);
-  return { ok: true, configDir: accountFor(id), agent: agentFor(id) };
+  const chatBusy = await setProjectAgent(id, body.agent);
+  return { ok: true, configDir: accountFor(id), agent: agentFor(id), chatBusy };
 });
 
 // chat (Claude Code in stream-json mode, shown as a chat window)
@@ -1114,7 +1118,7 @@ route('POST', '/api/p/:id/chat/start', async (req, { id }) => {
   const body = await readJsonBody(req);
   const kit = await kitLaunch(h.doc?.ip).catch(() => null);
   await setProjectAgent(id, body.agent);
-  const info = chats.start(id, h.dir, { mode: body.mode, sessionId: body.sessionId, model: agentFor(id) === 'codex' ? body.codexModel : body.model, effort: body.effort, permissionMode: body.permissionMode, configDir: accountFor(id), kit, agent: agentFor(id), restart: !!body.restart });
+  const info = chats.start(id, h.dir, { mode: body.mode, sessionId: body.sessionId, model: agentFor(id) === 'codex' ? body.codexModel : body.model, effort: agentFor(id) === 'codex' ? body.codexEffort : body.effort, permissionMode: body.permissionMode, configDir: accountFor(id), kit, agent: agentFor(id), restart: !!body.restart });
   // "New chat for this sequence": linked as soon as the chat has an id (after its first message)
   const s = chats.sessions.get(id);
   if (body.linkSequence && s && agentFor(id) !== 'codex' && h.doc?.sequences.some((x) => x.id === body.linkSequence)) {
@@ -1158,7 +1162,7 @@ route('POST', '/api/p/:id/chat/send', async (req, { id }) => {
   // prompts sent from elsewhere in the editor (review comments, "Ask Claude to fix") start a chat if needed
   if (!chats.info(id).running) {
     const kit = await kitLaunch(h.doc?.ip).catch(() => null);
-    chats.start(id, h.dir, { mode: body.mode || 'continue', model: agentFor(id) === 'codex' ? body.codexModel : body.model, effort: body.effort, permissionMode: body.permissionMode, configDir: accountFor(id), kit, agent: agentFor(id) });
+    chats.start(id, h.dir, { mode: body.mode || 'continue', model: agentFor(id) === 'codex' ? body.codexModel : body.model, effort: agentFor(id) === 'codex' ? body.codexEffort : body.effort, permissionMode: body.permissionMode, configDir: accountFor(id), kit, agent: agentFor(id) });
   }
   const cur = chats.info(id);
   if (cur.busy || cur.compacting) throw httpError(409, 'Claude is still working: wait for it to finish, or press Stop.');
@@ -1213,7 +1217,8 @@ route('POST', '/api/p/:id/chats/:sid/name', async (req, { sid }) => {
 });
 route('GET', '/api/p/:id/chat', async (_req, { id }) => {
   const h = await needProject(id);
-  return { ...chats.info(id), chats: chatCount(id, h.dir), agent: agentFor(id) };
+  // (the agent and models of the chat shown: a Claude chat still replying after a switch to Codex stays Claude's)
+  return { ...chats.info(id), chats: chatCount(id, h.dir) };
 });
 
 // Claude accounts (profile folders): status, add, sign in, sign out. See server/accounts.js.

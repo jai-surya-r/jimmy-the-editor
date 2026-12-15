@@ -14,7 +14,7 @@ import { getConfig, updateConfig } from './config.js';
 import { sessionSettingsFile } from './claudehooks.js';
 import { ensureClaudeMd } from './claudemd.js';
 import { historyDir, projectChats, bringChat, chatName } from './chathistory.js';
-import { codexModels, codexSessions, loadCodexHistory, runCodexTurn, codexEventToLog } from './codex.js';
+import { codexModels, fetchCodexModels, codexSessions, loadCodexHistory, runCodexTurn, codexEventToLog } from './codex.js';
 
 const isWin = process.platform === 'win32';
 const MAX_LOG = 4000;
@@ -160,7 +160,8 @@ export class ChatManager {
 
   info(projectId) {
     const s = this.sessions.get(projectId);
-    const agent = s?.agent || this.agentOf(projectId);
+    // a chat that has ended doesn't decide: the agent the project is set to does (its models are the ones offered)
+    const agent = s?.running ? s.agent || 'claude' : this.agentOf(projectId);
     const models = agent === 'codex' ? this.codexModels() : null;
     if (!s) return { running: false, agent, models: models || this.models, limits: agent === 'codex' ? null : this.limitsFor(this.accountOf(projectId)) };
     if (agent === 'codex') return { running: s.running, agent, busy: s.busy, turnStart: s.busy ? s.turnStart : null, model: s.model, effort: s.effort, permissionMode: s.permissionMode, sessionId: s.sessionId, startedAt: s.startedAt, models };
@@ -168,10 +169,37 @@ export class ChatManager {
       context: s.context, contextWindow: s.contextWindow, compacting: !!s.compacting, lastCallAt: s.lastCallAt, cacheTtl: s.cacheTtl };
   }
 
-  // Codex's model list, re-read at most once a minute
+  // Codex's model list: its cache, read at most once a minute, and every 10 minutes (and at first) Codex is asked for
+  // the account's current list. When that changes, Codex chats are told, so the picker follows what Codex offers.
   codexModels() {
-    if (!this._cx || Date.now() - this._cx.at > 60e3) this._cx = { at: Date.now(), list: codexModels() };
+    if (!this._cx || Date.now() - this._cx.at > 60e3) this._cx = { at: Date.now(), list: this._cxFresh || codexModels() };
+    if (!this._cxAsking && Date.now() - (this._cxAsked || 0) > 10 * 60e3) {
+      this._cxAsking = true;
+      this._cxAsked = Date.now();
+      fetchCodexModels().then((list) => {
+        this._cxAsking = false;
+        if (!list) return;
+        this._cxFresh = list;
+        const changed = JSON.stringify(list) !== JSON.stringify(this._cx.list);
+        this._cx = { at: Date.now(), list };
+        if (changed) for (const id of this.clients.keys()) if (this.info(id).agent === 'codex') this.broadcast(id, { t: 'status', info: this.info(id) });
+      });
+    }
     return this._cx.list;
+  }
+
+  // The project was switched between Claude and Codex. An idle chat of the other agent is put aside (it stays in the
+  // chat list, and one linked to a sequence keeps running in the background), so the panel offers the new agent and
+  // its models at once. One still replying is left to finish: true then, and the switch applies to the next chat.
+  agentChanged(projectId) {
+    const s = this.sessions.get(projectId);
+    if (s?.running && (s.agent || 'claude') !== this.agentOf(projectId)) {
+      if (s.busy || s.compacting || s.pending?.size) return true;
+      this.park(projectId);
+    }
+    this.broadcast(projectId, { t: 'reset', info: this.info(projectId), log: this.sessions.get(projectId)?.log || [] });
+    this.emitLive(projectId);
+    return false;
   }
 
   start(projectId, cwd, { mode = 'new', sessionId, model = '', effort = '', permissionMode = 'default', configDir, kit, agent = 'claude', restart = false } = {}) {
@@ -426,7 +454,8 @@ export class ChatManager {
     ensureClaudeMd(cwd, 'AGENTS.md').catch(() => {});
     const s = {
       agent: 'codex', projectId, cwd, proc: null, configDir: null, running: true, busy: false, model: model || '',
-      effort: EFFORTS.has(effort) ? effort : '', permissionMode, sessionId: last?.id || null, startedAt: Date.now(),
+      // Codex has levels of its own (ultra…): any its list offered
+      effort: /^[a-z]+$/.test(effort || '') ? effort : '', permissionMode, sessionId: last?.id || null, startedAt: Date.now(),
       log: last ? loadCodexHistory(last.file).slice(-MAX_LOG) : [], context: null, pending: new Map(),
     };
     this.sessions.set(projectId, s);

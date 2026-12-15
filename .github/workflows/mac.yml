@@ -96,7 +96,7 @@ jobs:
       - name: Server tests (plain Node, Chrome render pages)
         run: >-
           node tests/run-suite.mjs "Server on macOS"
-          tests/mac-disk.mjs tests/scheduler.mjs tests/mac-scheduling.mjs tests/chat-tasks.mjs tests/chat-paths.mjs tests/clip-names.mjs
+          tests/mac-disk.mjs tests/scheduler.mjs tests/mac-scheduling.mjs tests/chat-tasks.mjs tests/chat-paths.mjs tests/codex-models.mjs tests/clip-names.mjs
           tests/xml-timecode.mjs tests/template-files.mjs tests/proxy-future.mjs tests/export-folder.mjs tests/audio-export.mjs
           tests/proxy-duplicate.mjs tests/project-close.mjs tests/phone.mjs tests/project-list.mjs "npm run golden" tests/export-options.mjs
           tests/transcripts.mjs tests/check-image.mjs tests/motion-signature.mjs tests/nest-audio.mjs tests/nest-audio-export.mjs tests/comments-follow.mjs tests/graph-ease.mjs

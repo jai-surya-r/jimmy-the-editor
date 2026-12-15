@@ -225,10 +225,14 @@ export function ClaudePanel({ tab }) {
   // Claude or Codex, saved per project; a running session keeps its agent until a new chat starts
   const agent = info?.agent || chat?.agent || 'claude';
   const setAgent = async (v) => {
-    await post(`/api/p/${pid}/account`, { agent: v });
+    // an idle chat is put aside by the server, so the chat (and its model menu) switches now
+    const r = await post(`/api/p/${pid}/account`, { agent: v }).catch((err) => { notify(err.message, 'error'); return null; });
+    if (!r) return;
     setInfo(await get(`/api/p/${pid}/terminal`));
-    if (chatRunning || termRunning) notify(`Start a new chat to switch to ${v === 'codex' ? 'Codex' : 'Claude'}`, 'info');
-    else chatSession(pid).store.set({ info: await get(`/api/p/${pid}/chat`) });
+    chatSession(pid).store.set({ info: await get(`/api/p/${pid}/chat`) });
+    const name = v === 'codex' ? 'Codex' : 'Claude';
+    if (r.chatBusy) notify(`The chat is still replying. ${name} takes over with your next chat.`, 'info');
+    else if (termRunning) notify(`Start a new session in the terminal to switch to ${name}`, 'info');
   };
   const profiles = server?.claudeProfiles || [];
   const folder = dir ? dir.split(/[\\/]/).pop() : '';

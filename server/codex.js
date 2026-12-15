@@ -14,14 +14,44 @@ const same = (a, b) => {
   return n(a) === n(b);
 };
 
-// The models Codex itself lists (its own cache of the account's models), newest first.
-export function codexModels() {
-  const cache = readJsonSafe(path.join(codexHome(), 'models_cache.json'), null);
-  const list = (cache?.models || []).filter((m) => m.visibility === 'list').slice(0, 4).map((m) => ({
-    value: m.slug, displayName: m.display_name || m.slug, description: m.description || '',
-    efforts: (m.supported_reasoning_levels || []).map((x) => x.effort || x).filter((e) => ['low', 'medium', 'high', 'xhigh', 'max'].includes(e)),
-  }));
-  return [{ value: '', displayName: 'Default', description: 'Your Codex default model', efforts: [] }, ...list];
+// The models Codex offers this account, as its own /model picker lists them (in its order), from a catalog:
+// `codex debug models` output or Codex's cache of it (models_cache.json).
+export function codexModels(catalog = readJsonSafe(path.join(codexHome(), 'models_cache.json'), null)) {
+  const list = (catalog?.models || []).filter((m) => m?.slug && m.visibility === 'list')
+    .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999)).map((m) => ({
+      value: m.slug, displayName: m.display_name || m.slug, description: m.description || '',
+      efforts: (m.supported_reasoning_levels || []).map((x) => x?.effort || x).filter((e) => typeof e === 'string' && /^[a-z]+$/.test(e)),
+    }));
+  const def = codexDefaultModel();
+  const named = list.find((m) => m.value === def)?.displayName || def;
+  return [{ value: '', displayName: `Default${named ? ` · ${named}` : ''}`, description: 'Your Codex default model', efforts: [] }, ...list];
+}
+
+// the model set in Codex's config.toml (`model = "…"`), if any
+function codexDefaultModel() {
+  try {
+    const top = fs.readFileSync(path.join(codexHome(), 'config.toml'), 'utf8').split(/^\s*\[/m)[0]; // before the first [table]
+    return /^\s*model\s*=\s*["']([^"']+)["']/m.exec(top)?.[1] || '';
+  } catch { return ''; }
+}
+
+// Asks Codex for the account's current catalog (it refreshes its cache when that is old). Resolves the list, or null.
+export function fetchCodexModels() {
+  return new Promise((resolve) => {
+    let proc;
+    try { proc = spawn(isWin ? 'codex debug models' : 'codex', isWin ? [] : ['debug', 'models'], { shell: isWin, windowsHide: true, cwd: os.tmpdir() }); } catch { resolve(null); return; }
+    let out = '';
+    const timer = setTimeout(() => { try { proc.kill(); } catch { /* gone */ } }, 30000);
+    proc.stdout.on('data', (d) => { out += d; });
+    proc.stderr.on('data', () => {});
+    proc.on('error', () => { clearTimeout(timer); resolve(null); });
+    proc.on('close', (code) => {
+      clearTimeout(timer);
+      let catalog = null;
+      try { catalog = code === 0 ? JSON.parse(out) : null; } catch { /* not JSON */ }
+      resolve(Array.isArray(catalog?.models) && catalog.models.length ? codexModels(catalog) : null);
+    });
+  });
 }
 
 // Saved Codex sessions for this folder, newest first: { id, file }.
