@@ -94,6 +94,11 @@ try {
   ok(last.args.includes('aaaaaaaa-home-chat') && norm(last.home) === norm(WORKACC), 'and continues there, on the work account');
   ok((await api('GET', `/api/p/${P}/chats`)).chats.find((c) => c.id === 'aaaaaaaa-home-chat')?.accounts.length === 2, '…the history then names both accounts for it');
 
+  // New project with Codex on the work account
+  const np = await api('POST', '/api/projects', { name: 'Codex New', location: BASE, agent: 'codex', codexAccount: WORKACC, useTemplate: false });
+  const npT = await api('GET', `/api/p/${np.id}/terminal`);
+  ok(npT.agent === 'codex' && norm(npT.codexDir) === norm(WORKACC), `a new project can start on Codex, on a picked Codex account (${npT.agent}, ${path.basename(npT.codexDir || '')})`);
+
   // Settings › Codex accounts: add one, sign in, sign out
   const added = (await api('POST', '/api/codex-accounts', { name: 'Personal Stuff' })).account;
   ok(added?.name === 'personal-stuff' && fs.existsSync(path.join(PARENT, '.codex-personal-stuff', 'config.toml')), `Add: a new ~/.codex-personal-stuff folder (${added?.dir})`);
@@ -112,7 +117,7 @@ try {
   ok(settings, 'the default for new projects can be set (Settings)');
   const rm = await api('POST', '/api/codex-accounts/remove', { dir: WORKACC });
   ok(!fs.existsSync(WORKACC) && fs.existsSync(path.join(TRASH, '.codex-work')), 'Remove: signed out and its folder moved to the Recycle Bin / Trash');
-  ok(rm.projects === 1 && rm.stopped === 1, `its chat ended and the project let go of it (${rm.stopped} chat, ${rm.projects} project)`);
+  ok(rm.projects === 2 && rm.stopped === 1, `its chat ended and the project let go of it (${rm.stopped} chat, ${rm.projects} project)`);
   const after = await api('GET', `/api/p/${P}/terminal`);
   ok(norm(after.codexDir) === norm(DEF) && !(await api('GET', '/api/state')).codexHomeDir, 'the project is back on the default account, and so is Settings');
   const defRm = await fetch(`http://127.0.0.1:4455/api/codex-accounts/remove`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dir: DEF }) });

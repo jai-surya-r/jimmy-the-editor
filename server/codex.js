@@ -313,9 +313,10 @@ export function runCodexTurn({ cwd, env, home, threadId, model, effort, permissi
   return proc;
 }
 
-// One Codex event → chat log messages (Claude stream-json shapes) and usage.
-export function codexEventToLog(e) {
-  const it = e.item;
+// One Codex event → chat log messages (Claude stream-json shapes) and usage. `turn`: a name for this reply, since
+// `codex exec` numbers each reply's items from item_0 again (the chat would file a later reply under the first).
+export function codexEventToLog(e, turn = '') {
+  const it = e.item && turn ? { ...e.item, id: `${turn}-${e.item.id}` } : e.item;
   const step = (name, input) => ({ type: 'assistant', message: { id: `cx-${it.id}`, content: [{ type: 'tool_use', id: it.id, name, input }] } });
   const result = (text, isError) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: it.id, content: String(text || '').slice(-20000), is_error: !!isError }] } });
   if (e.type === 'item.started' && it) {

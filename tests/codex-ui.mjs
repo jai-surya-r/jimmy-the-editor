@@ -85,6 +85,17 @@ try {
   ok(res.sent && res.toasts.some((t) => t === 'Sent to Codex'), `"Send to Claude" says so (${res.toasts.slice(-1)[0]})`);
   const got = await until(() => { try { return fs.readFileSync(LOG, 'utf8').includes('Please tighten the cut'); } catch { return false; } });
   ok(got, 'and the text reaches Codex');
+  // a second and third message in the same chat show live too (Codex numbers each reply's steps from item_0 again)
+  // (below the latest message, where it is being watched: with the same step names it went into the first reply, higher up)
+  const shown = (t) => until(() => page.call((x) => { const rows = [...document.querySelectorAll('.cc-list > *')]; const u = rows.map((r) => r.classList.contains('is-user')).lastIndexOf(true); return rows.slice(u + 1).some((r) => r.textContent.includes(x)); }, t), 15000);
+  ok(await shown('Done: Please tighten the cut'), 'the first reply shows');
+  for (const msg of ['Now add the music', 'And fade it out']) {
+    await until(async () => !(await api('GET', `/api/p/${id}/chat`)).busy);
+    await api('POST', `/api/p/${id}/chat/send`, { text: msg });
+    ok(await shown(`Done: ${msg}`), `a later reply shows live in the chat ("${msg}")`);
+  }
+  const steps = await page.call(() => document.querySelectorAll('.cc-list .cc-tool, .cc-list [class*="tool"]').length);
+  console.log('  (steps shown: ' + steps + ')');
   const limits = await until(() => page.call(() => { const t = document.querySelector('.cc-foot')?.textContent || ''; return /Session/.test(t) && /42%/.test(t) && /Week/.test(t) && /91%/.test(t) ? t : ''; }), 15000);
   ok(!!limits, "the footer shows Codex's usage limits (session and week)");
   ok(await page.call(() => /Chat size/.test(document.querySelector('.cc-foot')?.textContent || '') && !/Cache/.test(document.querySelector('.cc-foot')?.textContent || '')), 'and the chat size, without the Claude-only cache line');
@@ -103,6 +114,14 @@ try {
   const hist = await until(() => page.call(() => { const t = document.querySelector('.cc-hist')?.textContent || ''; return /Codex chats for this project/.test(t) && /Please tighten the cut/.test(t) ? t : ''; }));
   ok(!!hist, 'and lists the Codex chats, with the account each is on');
   await page.call(() => document.querySelector('.cc-hist .icon-btn, .cc-hist-head button')?.click());
+  // New project: the agent can be Codex, with Codex's accounts to pick from
+  await page.call(async () => { const { NewProjectDialog } = await import('/js/ui/kits.js'); const { openDialog } = await import('/js/core/notify.js'); openDialog(NewProjectDialog, {}); });
+  await until(() => page.call(() => !!document.querySelector('select.np-agent')));
+  await page.call(() => { const s = document.querySelector('select.np-agent'); s.value = 'codex'; s.dispatchEvent(new Event('change', { bubbles: true })); });
+  const npAcc = await until(() => page.call(() => { const s = document.querySelector('select.np-account'); const o = s ? [...s.options].map((x) => x.textContent).join(',') : ''; return o === 'Default,work' ? o : ''; }));
+  ok(npAcc === 'Default,work', `New project: picking Codex lists the Codex accounts (${npAcc})`);
+  await page.call(() => [...document.querySelectorAll('.modal button')].find((b) => b.textContent.trim() === 'Cancel')?.click());
+  await sleep(300);
   // Settings: the default Codex account for new projects, and the Codex accounts window
   await page.call(async () => { const { SettingsDialog } = await import('/js/ui/dialogs.js'); const { openDialog } = await import('/js/core/notify.js'); openDialog(SettingsDialog, {}); });
   const field = await until(() => page.call(() => [...document.querySelectorAll('.field')].some((f) => /Default Codex account for new projects/.test(f.textContent) && /work/.test(f.textContent))));

@@ -66,7 +66,9 @@ try {
 
   console.log('Compact');
   const ctx = (n, warmMin) => show('Context', { info: { context: n, lastCallAt: Date.now() - (60 - warmMin) * 60000, cacheTtl: 3600e3 }, busy: false, running: true, onCompact: null, onNew: null });
-  ok(!/Compact/.test(await ctx(300000, 30)), 'warm cache, 300k tokens: no compact offer');
+  // (Step 104: offered from 150k whether the cache is warm or cold)
+  ok(!/Compact/.test(await ctx(120000, 30)), 'warm cache, 120k tokens: no compact offer');
+  ok(/Compact/.test(await ctx(300000, 30)), 'warm cache, 300k tokens: compact offered');
   ok(/Compact/.test(await ctx(520000, 30)), 'warm cache, 520k tokens: compact offered');
   ok(!/Compact/.test(await ctx(120000, -5)), 'cold cache, 120k tokens: no offer');
   ok(/Compact/.test(await ctx(160000, -5)), 'cold cache, 160k tokens: compact offered');

@@ -1,4 +1,4 @@
-// Home-screen dialogs: New project (location → name → IP → Claude account) and IP kits
+// Home-screen dialogs: New project (location → name → IP → agent and its account) and IP kits
 // (per-IP skills and design references, stored locally in the app's kits/ folder).
 import { html, Modal, Button, Icon, IconButton, Select, Toggle, fmtBytes } from './common.js';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -16,7 +16,10 @@ let draft = null;
 export function NewProjectDialog({ close, ip: presetIp }) {
   const server = useStore(app, (s) => s.server);
   const profiles = server?.claudeProfiles || [];
-  const [form, setForm] = useState(() => draft || { location: '', name: '', ip: presetIp || '', account: profiles[0]?.dir || '', template: true });
+  const codexProfiles = server?.codexProfiles || [];
+  // (Codex: '' is its default account, or the one Settings picks for new projects)
+  const [form, setForm] = useState(() => draft || { location: '', name: '', ip: presetIp || '', agent: 'claude', account: profiles[0]?.dir || '',
+    codexAccount: codexProfiles.find((p) => !p.isDefault && p.dir === server?.codexHomeDir)?.dir || '', template: true });
   const [kits, setKits] = useState(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => { draft = null; fetchKits().then(setKits); }, []);
@@ -38,12 +41,13 @@ export function NewProjectDialog({ close, ip: presetIp }) {
   };
 
   // with no Claude profile found on this computer there is nothing to pick: the project uses the default
-  const ready = form.location && form.name.trim() && (form.account || !profiles.length);
+  const ready = form.location && form.name.trim() && (form.agent === 'codex' || form.account || !profiles.length);
   const create = async () => {
     if (busy) return;
     setBusy(true);
     try {
-      const r = await post('/api/projects', { name: form.name.trim(), location: form.location, ip: form.ip || null, account: form.account || null, useTemplate: form.template });
+      const r = await post('/api/projects', { name: form.name.trim(), location: form.location, ip: form.ip || null, account: form.account || null,
+        agent: form.agent, ...(form.agent === 'codex' ? { codexAccount: form.codexAccount || null } : {}), useTemplate: form.template });
       close(r);
     } catch (err) { notify(err.message, 'error'); setBusy(false); }
   };
@@ -68,10 +72,17 @@ export function NewProjectDialog({ close, ip: presetIp }) {
           <${Button} icon="plus" onClick=${newIp}>New IP…</${Button}>
         </div>
       </label>
-      <label class="field"><span>4 · Claude account</span>
-        <${Select} value=${form.account} onChange=${(v) => set({ account: v })}
-          options=${profiles.map((p) => ({ value: p.dir, label: p.name }))} />
-      </label>
+      <div class="field"><span>4 · Agent and account</span>
+        <div class="field-row" style=${{ gap: '6px' }}>
+          <${Select} class="np-agent" value=${form.agent} onChange=${(v) => set({ agent: v })}
+            options=${[{ value: 'claude', label: 'Claude' }, { value: 'codex', label: 'Codex' }]} />
+          ${form.agent === 'codex'
+            ? html`<${Select} class="np-account" value=${form.codexAccount} onChange=${(v) => set({ codexAccount: v })}
+                options=${(codexProfiles.length ? codexProfiles : [{ isDefault: true, name: 'Default' }]).map((p) => ({ value: p.isDefault ? '' : p.dir, label: p.name }))} />`
+            : html`<${Select} class="np-account" value=${form.account} onChange=${(v) => set({ account: v })}
+                options=${profiles.map((p) => ({ value: p.dir, label: p.name }))} />`}
+        </div>
+      </div>
       <${Toggle} checked=${form.template} onChange=${(v) => set({ template: v })} label="Set up Jimmy's template folders inside it" />
       ${form.location && form.name.trim() ? html`<div class="dialog-hint">Creates <code>${form.location.replace(/[\\/]+$/, '')}${form.location.includes('\\') ? '\\' : '/'}${form.name.trim()}</code></div>` : null}
     </div>

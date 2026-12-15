@@ -530,6 +530,7 @@ export class ChatManager {
     if (!body && !images.length) return false;
     s.busy = true;
     s.turnStart = Date.now();
+    const turnId = `t${s.turnStart.toString(36)}`;
     this.push(s, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: body || '(image)' }] }, local: true });
     const env = { ...process.env, CLAUDE_EDIT_URL: `http://127.0.0.1:${this.port}`, CLAUDE_EDIT_PROJECT: s.projectId, ...scriptEnv(),
       PATH: [path.join(APP_DIR, 'bin'), process.env.PATH || process.env.Path || ''].join(path.delimiter) };
@@ -557,7 +558,7 @@ export class ChatManager {
           return;
         }
         if (e.type === 'turn.failed') { ended = true; this.push(s, { type: 'result', isError: true, error: e.error?.message || lastError || 'Codex failed' }); return; }
-        for (const m of codexEventToLog(e)) this.push(s, m);
+        for (const m of codexEventToLog(e, turnId)) this.push(s, m);
       },
       onClose: (code, err) => {
         if (s.dead) return;

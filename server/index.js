@@ -488,6 +488,9 @@ route('POST', '/api/projects', async (req) => {
   if (template && !fs.existsSync(template)) throw httpError(400, `Jimmy's template was not found at ${template}. Is that drive connected?`);
   const h = await projects.create(body.name || 'Untitled', body.location || null, { template, ip: body.ip || null });
   if (body.account !== undefined) await setProjectAccount(h.id, body.account);
+  // (Codex: its account here; the agent picks which panel the project opens with)
+  if (body.codexAccount !== undefined) await updateConfig({ projectCodexAccounts: { ...(getConfig().projectCodexAccounts || {}), [h.id]: body.codexAccount || null } });
+  if (body.agent) await setProjectAgent(h.id, body.agent);
   projectsChanged();
   return { id: h.id };
 });

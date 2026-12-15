@@ -160,6 +160,7 @@ try {
 
   // Each Claude account has its own choices: off on one account, still on for the other
   await api('POST', `/api/p/${id}/chat/tools`, { kind: 'skills', name: 'pacing', on: false });
+  const acctA = (await api('GET', `/api/p/${id}/chat/tools`)).account; // (the one the chat is on: the default, or the one Settings picks)
   const acctB = path.join(WORK, '.claude-testb');
   fs.mkdirSync(acctB, { recursive: true });
   const switchTo = async (dir) => {
@@ -171,7 +172,7 @@ try {
   const onB = await switchTo(acctB);
   ok(onB && !onB.skillOverrides?.pacing, `another account: its chat starts without the first account's choices (${JSON.stringify(onB)})`);
   ok((await api('GET', `/api/p/${id}/chat/tools`)).skills.find((x) => x.name === 'pacing')?.on === true, '…and its list shows the skill on');
-  const onA = await switchTo(null);
+  const onA = await switchTo(acctA);
   ok(onA?.skillOverrides?.pacing === 'off', `back on the first account: the skill is off again (${JSON.stringify(onA)})`);
   await api('POST', `/api/p/${id}/chat/tools`, { kind: 'skills', name: 'pacing', on: true });
 

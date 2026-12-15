@@ -30,7 +30,7 @@ try {
   const { versionId } = await api('POST', `/api/p/${id}/rounds`, { sequence: 's_cuts' });
   let p = await api('GET', `/api/p/${id}`);
   const note = (cid, t, resolved = false, tEnd = null) => ({ id: cid, version: versionId, t, tEnd, text: `note ${cid}`, author: 'You', createdAt: new Date().toISOString(), resolved, replies: [], drawing: [], refs: [] });
-  await api('PUT', `/api/p/${id}/reviews`, { doc: { ...p.reviews, comments: [...p.reviews.comments, note('n1', 1), note('n2', 5, false, 5.5), note('n3', 13), note('n4', 5, true)] }, baseRev: p.reviewsRev });
+  await api('PUT', `/api/p/${id}/reviews`, { doc: { ...p.reviews, comments: [...p.reviews.comments.filter((c) => !/^n\d$/.test(c.id)) /* (left by a run that was cut short) */, note('n1', 1), note('n2', 5, false, 5.5), note('n3', 13), note('n4', 5, true)] }, baseRev: p.reviewsRev });
   // the third cut gets 2 s longer and everything after it moves up, written straight to the file as a chat would
   const raw = JSON.parse(fs.readFileSync(PROJECT, 'utf8'));
   const seq = raw.sequences.find((s) => s.id === 's_cuts');

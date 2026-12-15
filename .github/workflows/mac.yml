@@ -7,6 +7,8 @@
 # Run it from the Actions tab (or `gh workflow run mac`), or push a v* tag to publish a release
 # (the tag must match package.json's version). Unsigned (ad-hoc): on first open,
 # macOS asks the user to confirm (right-click › Open, or System Settings › Privacy & Security › Open Anyway).
+# Storage: the files a run uploads (dmgs, logs) are only for that run and expire after 3 days; on a fork or a private
+# copy they count against GitHub's Actions storage (0.5 GB on a free account). Releases keep their own copies.
 name: mac
 on:
   workflow_dispatch:
@@ -79,6 +81,7 @@ jobs:
           ls -la dist/*.dmg
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 3 # (only needed for this run; kept small, see the storage note at the top)
           name: jimmy-mac
           path: dist/*.dmg
 
@@ -115,6 +118,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
+          retention-days: 3 # (only needed for this run; kept small, see the storage note at the top)
           name: logs-code
           include-hidden-files: true
           path: |
@@ -179,6 +183,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
+          retention-days: 3 # (only needed for this run; kept small, see the storage note at the top)
           name: logs-app
           include-hidden-files: true
           path: |
@@ -208,6 +213,7 @@ jobs:
           [ -x "dist/win-unpacked/resources/app/vendor/ffmpeg/win32-x64/ffmpeg.exe" ] || { echo "::error::the Windows app has no ffmpeg"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 3 # (only needed for this run; kept small, see the storage note at the top)
           name: jimmy-windows
           path: |
             dist/*.exe
