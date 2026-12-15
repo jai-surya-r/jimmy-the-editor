@@ -12,6 +12,7 @@ import { app } from '../core/app.js';
 import { timecode, clipEnd, trackLabel, findSequence } from '../core/model.js';
 import { markdown } from './markdown.js';
 import { openAccounts } from './accounts.js';
+import { openCodexAccounts } from './codexaccounts.js';
 import { currentSeqId, chatFor, seqForChat, liveState, linkChat, isFresh } from './chatlinks.js';
 
 // Used until the CLI has reported its own model list (display names + effort levels) once.
@@ -927,7 +928,7 @@ export function ClaudeChat({ tab, chatsCount, onNew, onContinue, onHistory }) {
         <h3>What should we edit?</h3>
         <p>${who} can cut, arrange, caption and render this project. You see every change on the timeline live.</p>
         ${chatsCount > 0 && !running ? html`<button class="cc-continue" onClick=${onContinue}><${Icon} name="refresh" size=${14} /> Continue last chat</button>` : null}
-        ${chatsCount > 1 && !codex ? html`<button class="link-btn" onClick=${onHistory}>All chats for this project (${chatsCount})</button>` : null}
+        ${chatsCount > 1 ? html`<button class="link-btn" onClick=${onHistory}>All chats for this project (${chatsCount})</button>` : null}
         <div class="cc-suggest">${SUGGESTIONS.map((q) => html`<button onClick=${() => { setText(q); taRef.current?.focus(); }}>${q}</button>`)}</div>
       </div>` : html`<div class="cc-list">
         ${items.map((it) => {
@@ -936,7 +937,9 @@ export function ClaudeChat({ tab, chatsCount, onNew, onContinue, onHistory }) {
           if (it.kind === 'permission') return html`<div class="cc-row is-assistant" key=${it.key}><${PermissionCard} req=${it.req} answer=${answers.get(it.req.id)} onAnswer=${(r) => wsSend(s, { t: 'perm', id: it.req.id, r })} /></div>`;
           if (it.kind === 'error') return html`<div class="cc-row" key=${it.key}><div class="cc-error"><${Icon} name="alert" size=${14} /><div>
             <div>${it.text}</div>
-            ${it.auth && codex ? html`<div class="cc-error-hint">Open the Terminal view and click "Sign in to Codex", then start a new chat here.</div>`
+            ${it.auth && codex ? html`<div class="cc-error-hint">This Codex account needs to sign in.
+              <button class="link-btn" onClick=${async () => { const r = await get(`/api/p/${tab.projectId}/terminal`).catch(() => null); openCodexAccounts({ signIn: r?.codexDir || null }); }}>Sign in…</button>
+              Then send your message again (or pick a different Codex account in the panel header).</div>`
               : it.auth ? html`<div class="cc-error-hint">This Claude account needs to sign in again.
               <button class="link-btn" onClick=${async () => { const r = await get(`/api/p/${tab.projectId}/terminal`).catch(() => null); openAccounts({ signIn: r?.configDir || null }); }}>Sign in…</button>
               Then start a new chat here (or pick a different account in the panel header).</div>` : null}

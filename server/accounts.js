@@ -119,7 +119,7 @@ export async function removeProfile(dir) {
 }
 
 // To the Recycle Bin (Windows) or the Trash (macOS, Linux). JIMMY_TRASH_DIR: a folder to move it to instead (tests).
-async function moveToTrash(dir) {
+export async function moveToTrash(dir) {
   const unique = (bin) => { let p = path.join(bin, path.basename(dir)); for (let i = 2; fs.existsSync(p); i++) p = path.join(bin, `${path.basename(dir)} ${i}`); return p; };
   if (process.env.JIMMY_TRASH_DIR) {
     await fsp.mkdir(process.env.JIMMY_TRASH_DIR, { recursive: true });

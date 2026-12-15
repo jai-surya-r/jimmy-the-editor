@@ -1,5 +1,7 @@
 // The chat panel with Codex, in the desktop app: a linked chat's chip has an × that unlinks it; on Codex the footer
 // shows Codex's usage limits and the model menu its models; "Send to Claude" says Codex and the text reaches Codex.
+// With two Codex accounts: the header picks the project's (the models follow it), the history button is there on Codex,
+// and Settings has the default Codex account and a Codex accounts window.
 // Fake `codex` (tests/lib/fake-codex.mjs) and `claude` (tests/lib/fake-claude.mjs) on PATH: nothing real is started.
 //   JIMMY_APP=electron node tests/codex-ui.mjs
 import fs from 'node:fs';
@@ -27,10 +29,16 @@ fs.writeFileSync(catalog, JSON.stringify({ models: [
   { slug: 'fake-a', display_name: 'Fake A', description: 'first', priority: 1, visibility: 'list', supported_reasoning_levels: ['low', 'high', 'ultra'].map(level) },
   { slug: 'fake-b', display_name: 'Fake B', description: 'second', priority: 2, visibility: 'list', supported_reasoning_levels: ['low'].map(level) }] }));
 fs.copyFileSync(catalog, path.join(HOME, 'models_cache.json'));
+// a second Codex account (~/.codex-work, here in a scratch folder), signed in, with a model of its own
+const ACCTS = path.join(DIR, 'accounts'), WORKACC = path.join(ACCTS, '.codex-work');
+fs.mkdirSync(WORKACC, { recursive: true });
+fs.writeFileSync(path.join(WORKACC, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'work-m', display_name: 'Work Model', priority: 1, visibility: 'list', supported_reasoning_levels: [level('low')] }] }));
+for (const d of [HOME, WORKACC]) fs.writeFileSync(path.join(d, 'auth.json'), '{"fake":true}');
+fs.copyFileSync(path.join(WORKACC, 'models_cache.json'), path.join(WORKACC, 'catalog.json')); // what `codex debug models` says on that account
 const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
 const until = async (fn, ms = 10000) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) return v; await sleep(150); } };
 
-const srv = await startServer({ env: { JIMMY_DEBUG_PORT: String(DEBUG_PORT), CODEX_HOME: HOME, FAKE_CODEX_CATALOG: catalog, FAKE_CODEX_LOG: LOG,
+const srv = await startServer({ env: { JIMMY_DEBUG_PORT: String(DEBUG_PORT), CODEX_HOME: HOME, JIMMY_CODEX_ACCOUNTS_DIR: ACCTS, FAKE_CODEX_CATALOG: catalog, FAKE_CODEX_LOG: LOG,
   [pathKey]: `${BIN}${path.delimiter}${process.env[pathKey]}` }, visible: true });
 let page;
 try {
@@ -39,7 +47,7 @@ try {
   fs.writeFileSync(path.join(proj, 'project.json'), JSON.stringify({ format: 'claude-edit/1', name: 'Codex UI', media: [], folders: [],
     sequences: ['Main', 'Teaser'].map((name, i) => ({ id: `s${i + 1}`, name, width: 1920, height: 1080, fps: 25, background: '#000000', tracks: [{ id: 'v1', kind: 'video' }, { id: 'a1', kind: 'audio' }], clips: [] })) }, null, 2));
   const { id } = await api('POST', '/api/projects/open', { path: proj });
-  await api('POST', `/api/p/${id}/account`, { agent: 'claude' });
+  await api('POST', `/api/p/${id}/account`, { agent: 'claude', codexDir: null });
 
   page = await connectPage();
   await page.call(() => { localStorage.removeItem('ce.tabs'); localStorage.removeItem('ce.activeTab'); localStorage.setItem('ce.claude.view', JSON.stringify('chat')); location.reload(); });
@@ -80,9 +88,31 @@ try {
   const limits = await until(() => page.call(() => { const t = document.querySelector('.cc-foot')?.textContent || ''; return /Session/.test(t) && /42%/.test(t) && /Week/.test(t) && /91%/.test(t) ? t : ''; }), 15000);
   ok(!!limits, "the footer shows Codex's usage limits (session and week)");
   ok(await page.call(() => /Chat size/.test(document.querySelector('.cc-foot')?.textContent || '') && !/Cache/.test(document.querySelector('.cc-foot')?.textContent || '')), 'and the chat size, without the Claude-only cache line');
+  // two Codex accounts: the header picks the project's, and the model menu follows it
+  const acct = await until(() => page.call(() => { const s = document.querySelector('select.claude-acct'); return s && /Codex account/.test(s.title) ? [...s.options].map((o) => o.textContent).join(',') : ''; }));
+  ok(acct === 'Default,work', `the header has a Codex account menu (${acct})`);
+  await page.call(() => { const s = document.querySelector('select.claude-acct'); s.value = [...s.options].find((o) => o.textContent === 'work').value; s.dispatchEvent(new Event('change', { bubbles: true })); });
+  const onWork = await until(async () => /codex-work$/i.test(String((await api('GET', `/api/p/${id}/terminal`)).codexDir).replace(/[\\/]+$/, '')));
+  ok(onWork, 'picking "work" puts the project on that account');
+  await page.call(() => document.querySelector('.cc-pill.is-model').click());
+  const menu2 = await until(() => page.call(() => { const t = document.querySelector('.cc-model-pop')?.textContent || ''; return /Work Model/.test(t) ? t : ''; }));
+  ok(/Work Model/.test(menu2) && !/Fake A/.test(menu2), `and the model menu shows that account's models (${menu2.slice(0, 60)})`);
+  await page.call(() => document.querySelector('.cc-pill.is-model')?.click());
+  ok(await page.call(() => !!document.querySelector('.cc-hist-btn')), 'the chat history button is there on Codex');
+  await page.call(() => document.querySelector('.cc-hist-btn button').click());
+  const hist = await until(() => page.call(() => { const t = document.querySelector('.cc-hist')?.textContent || ''; return /Codex chats for this project/.test(t) && /Please tighten the cut/.test(t) ? t : ''; }));
+  ok(!!hist, 'and lists the Codex chats, with the account each is on');
+  await page.call(() => document.querySelector('.cc-hist .icon-btn, .cc-hist-head button')?.click());
+  // Settings: the default Codex account for new projects, and the Codex accounts window
+  await page.call(async () => { const { SettingsDialog } = await import('/js/ui/dialogs.js'); const { openDialog } = await import('/js/core/notify.js'); openDialog(SettingsDialog, {}); });
+  const field = await until(() => page.call(() => [...document.querySelectorAll('.field')].some((f) => /Default Codex account for new projects/.test(f.textContent) && /work/.test(f.textContent))));
+  ok(field, 'Settings has "Default Codex account for new projects"');
+  await page.call(() => [...document.querySelectorAll('button')].find((b) => /Codex accounts…/.test(b.textContent)).click());
+  const win = await until(() => page.call(() => { const t = [...document.querySelectorAll('.modal')].map((m) => m.textContent).join(' '); return /Codex accounts/.test(t) && /Add another Codex account/.test(t) && (t.match(/Signed in/g) || []).length >= 2 ? t : ''; }), 20000);
+  ok(!!win, '"Codex accounts…" opens the window: both accounts signed in, and Add another');
   const shot = await page.send('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync(path.join(DIR, 'codex-panel.png'), Buffer.from(shot.data, 'base64'));
-  await api('POST', `/api/p/${id}/account`, { agent: 'claude' });
+  await api('POST', `/api/p/${id}/account`, { agent: 'claude', codexDir: null });
 } catch (err) {
   console.error(err);
   failed++;

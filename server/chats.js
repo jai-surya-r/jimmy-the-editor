@@ -14,7 +14,7 @@ import { getConfig, updateConfig } from './config.js';
 import { sessionSettingsFile } from './claudehooks.js';
 import { ensureClaudeMd } from './claudemd.js';
 import { historyDir, projectChats, bringChat, chatName } from './chathistory.js';
-import { codexModels, fetchCodexModels, codexSessions, loadCodexHistory, runCodexTurn, codexEventToLog, codexSessionFile, codexUsage, codexLatestLimits } from './codex.js';
+import { codexModels, fetchCodexModels, loadCodexHistory, runCodexTurn, codexEventToLog, codexSessionFile, codexUsage, codexLatestLimits, codexHome, codexChats, bringCodexChat } from './codex.js';
 
 const isWin = process.platform === 'win32';
 const MAX_LOG = 4000;
@@ -140,8 +140,11 @@ function loadHistory(configDir, cwd, sessionId) {
 }
 
 export class ChatManager {
-  constructor({ port, emit, accountOf, agentOf, linkOf, onSession, onEvent }) {
+  constructor({ port, emit, accountOf, codexAccountOf, codexAccounts, agentOf, linkOf, onSession, onEvent }) {
     this.accountOf = accountOf || (() => null);
+    // the project's Codex account (its Codex home folder; null = the default) and every Codex account ({ name, dir })
+    this.codexAccountOf = codexAccountOf || (() => null);
+    this.codexAccounts = codexAccounts || (() => []);
     this.agentOf = agentOf || (() => 'claude');
     // the sequence a chat is linked to ({ id, name } or null), and a hook for when a chat learns its session id
     this.linkOf = linkOf || (() => null);
@@ -169,49 +172,57 @@ export class ChatManager {
     const s = this.sessions.get(projectId);
     // a chat that has ended doesn't decide: the agent the project is set to does (its models are the ones offered)
     const agent = s?.running ? s.agent || 'claude' : this.agentOf(projectId);
-    const models = agent === 'codex' ? this.codexModels() : null;
+    // (Codex: the project's account; an open Codex chat moves to it with its next message, see codexTurn)
+    const home = codexHome(this.codexAccountOf(projectId));
+    const models = agent === 'codex' ? this.codexModels(home) : null;
     // (an ended chat of the other agent says nothing about this one)
-    if (!s || (s.agent || 'claude') !== agent) return { running: false, agent, models: models || this.models, limits: agent === 'codex' ? this.codexLimits() : this.limitsFor(this.accountOf(projectId)) };
+    if (!s || (s.agent || 'claude') !== agent) return { running: false, agent, models: models || this.models, limits: agent === 'codex' ? this.codexLimits(home) : this.limitsFor(this.accountOf(projectId)), ...(agent === 'codex' ? { codexHome: home } : {}) };
     if (agent === 'codex') return { running: s.running, agent, busy: s.busy, turnStart: s.busy ? s.turnStart : null, model: s.model, effort: s.effort, permissionMode: s.permissionMode, sessionId: s.sessionId, startedAt: s.startedAt, models,
-      limits: this.codexLimits(), context: s.context, contextWindow: s.contextWindow };
+      limits: this.codexLimits(home), context: s.context, contextWindow: s.contextWindow, codexHome: home };
     return { running: s.running, agent, busy: s.busy, turnStart: s.busy ? s.turnStart : null, mcp: s.mcp || null, tasks: this.tasksInfo(s), shells: [...(s.shells?.keys() || [])], limits: this.limitsFor(s.configDir), model: s.model, effort: s.effort, permissionMode: s.permissionMode, sessionId: s.sessionId, startedAt: s.startedAt, models: s.models || this.models,
       context: s.context, contextWindow: s.contextWindow, compacting: !!s.compacting, lastCallAt: s.lastCallAt, cacheTtl: s.cacheTtl };
   }
 
   // Codex's model list: its cache, read at most once a minute, and every 10 minutes (and at first) Codex is asked for
   // the account's current list. When that changes, Codex chats are told, so the picker follows what Codex offers.
-  codexModels() {
-    if (!this._cx || Date.now() - this._cx.at > 60e3) this._cx = { at: Date.now(), list: this._cxFresh || codexModels() };
-    if (!this._cxAsking && Date.now() - (this._cxAsked || 0) > 10 * 60e3) {
-      this._cxAsking = true;
-      this._cxAsked = Date.now();
-      fetchCodexModels().then((list) => {
-        this._cxAsking = false;
+  // (per Codex account: accounts on different plans can offer different models)
+  codexModels(home = codexHome()) {
+    this._cx ??= new Map();
+    let c = this._cx.get(home);
+    if (!c) { c = { at: 0, list: null, fresh: null, asked: 0, asking: false }; this._cx.set(home, c); }
+    if (!c.list || Date.now() - c.at > 60e3) { c.at = Date.now(); c.list = c.fresh || codexModels(undefined, home); }
+    if (!c.asking && Date.now() - c.asked > 10 * 60e3) {
+      c.asking = true;
+      c.asked = Date.now();
+      fetchCodexModels(home).then((list) => {
+        c.asking = false;
         if (!list) return;
-        this._cxFresh = list;
-        const changed = JSON.stringify(list) !== JSON.stringify(this._cx.list);
-        this._cx = { at: Date.now(), list };
-        if (changed) for (const id of this.clients.keys()) if (this.info(id).agent === 'codex') this.broadcast(id, { t: 'status', info: this.info(id) });
+        c.fresh = list;
+        const changed = JSON.stringify(list) !== JSON.stringify(c.list);
+        c.at = Date.now(); c.list = list;
+        if (changed) for (const id of this.clients.keys()) { const i = this.info(id); if (i.agent === 'codex' && i.codexHome === home) this.broadcast(id, { t: 'status', info: i }); }
       });
     }
-    return this._cx.list;
+    return c.list;
   }
 
   // Codex's usage limits (one Codex account for every project), as its session files last noted them: from the turn
   // that just ended (codexRead), else the newest session file, looked at once a minute at most.
-  codexLimits() {
-    if (!this._cxLim || Date.now() - this._cxLim.at > 60e3) this._cxLim = { at: Date.now(), limits: codexLatestLimits() };
-    return this._cxLim.limits;
+  codexLimits(home = codexHome()) {
+    this._cxLim ??= new Map();
+    const c = this._cxLim.get(home);
+    if (!c || Date.now() - c.at > 60e3) this._cxLim.set(home, { at: Date.now(), limits: codexLatestLimits(home) });
+    return this._cxLim.get(home).limits;
   }
 
   // what Codex noted in this chat's session file: how long the chat is, and the account's limits
   codexRead(s) {
     if (!s.sessionId) return;
-    if (!s.file || !s.file.endsWith(`${s.sessionId}.jsonl`)) s.file = codexSessionFile(s.sessionId);
+    if (!s.file || !s.file.endsWith(`${s.sessionId}.jsonl`)) s.file = codexSessionFile(s.sessionId, s.codexHome);
     const u = s.file && codexUsage(s.file);
     if (!u) return;
     if (u.context) { s.context = u.context; s.contextWindow = u.contextWindow; }
-    if (u.limits) this._cxLim = { at: Date.now(), limits: u.limits };
+    if (u.limits) (this._cxLim ??= new Map()).set(codexHome(s.codexHome), { at: Date.now(), limits: u.limits });
   }
 
   // The project was switched between Claude and Codex. An idle chat of the other agent is put aside (it stays in the
@@ -241,7 +252,7 @@ export class ChatManager {
     // a chat still live in the background comes back as it is (one busy on another account too; an idle one reopens)
     if (live && (offKey(live.configDir) === offKey(configDir) || live.busy)) return this.show(live);
     if (live) this.stop(live);
-    if (agent === 'codex') return this.startCodex(projectId, cwd, { mode, sessionId, model, effort, permissionMode, kit });
+    if (agent === 'codex') return this.startCodex(projectId, cwd, { mode, sessionId, model, effort, permissionMode, kit, home: codexHome(this.codexAccountOf(projectId)) });
     // continue the newest chat, or a picked one, from whichever account it was made with
     const resumeId = want ? bringChat(configDir, cwd, want) : null;
     const s = this.spawn(projectId, cwd, { resumeId, model, effort, permissionMode, configDir, kit });
@@ -476,17 +487,18 @@ export class ChatManager {
   }
 
   // Codex: no long-running process; each message runs one `codex exec` turn on the same thread.
-  startCodex(projectId, cwd, { mode, sessionId, model, effort, permissionMode, kit }) {
-    // the newest chat, or a picked one from the history list
-    const picked = mode === 'resume' && sessionId ? codexSessionFile(sessionId) : null;
-    const last = picked ? { id: sessionId, file: picked } : mode === 'continue' ? codexSessions(cwd, 1)[0] : null;
+  startCodex(projectId, cwd, { mode, sessionId, model, effort, permissionMode, kit, home }) {
+    // the newest chat, or a picked one from the history list, from any Codex account: brought to this project's account
+    const want = mode === 'resume' ? sessionId : mode === 'continue' ? codexChats(cwd, 1, this.codexAccounts())[0]?.id : null;
+    const file = want ? bringCodexChat(want, home, this.codexAccounts()) : null;
+    const last = file ? { id: want, file } : null;
     ensureClaudeMd(cwd, 'AGENTS.md').catch(() => {});
     const s = {
       agent: 'codex', projectId, cwd, proc: null, configDir: null, running: true, busy: false, model: model || '',
       // Codex has levels of its own (ultra…): any its list offered
       effort: /^[a-z]+$/.test(effort || '') ? effort : '', permissionMode, sessionId: last?.id || null, startedAt: Date.now(),
       log: last ? loadCodexHistory(last.file).slice(-MAX_LOG) : [], context: null, pending: new Map(),
-      kit: kit || null,
+      kit: kit || null, codexHome: home,
     };
     if (last) { s.file = last.file; this.codexRead(s); }
     this.sessions.set(projectId, s);
@@ -498,6 +510,12 @@ export class ChatManager {
   codexTurn(s, text, files) {
     let body = String(text || '');
     if (body.trim() === '/compact' || s.busy) return false; // Codex compacts on its own; one turn at a time
+    // the project was moved to another Codex account: this chat goes on there (its thread copied over)
+    const home = codexHome(this.codexAccountOf(s.projectId));
+    if (home !== s.codexHome) {
+      if (s.sessionId) s.file = bringCodexChat(s.sessionId, home, this.codexAccounts()) || null;
+      s.codexHome = home;
+    }
     const images = [];
     const saved = [];
     for (const f of files || []) {
@@ -521,7 +539,7 @@ export class ChatManager {
     // Claude gets the project's IP kit as a plugin; Codex is told where it is when its chat begins
     const kitNote = !s.sessionId && s.kit ? `${codexKitNote(s.kit)}\n\n` : '';
     s.proc = runCodexTurn({
-      cwd: s.cwd, env, threadId: s.sessionId, model: s.model, effort: s.effort, permissionMode: s.permissionMode, images, prompt: kitNote + (body || 'See the attached image.'),
+      cwd: s.cwd, env, home: s.codexHome, threadId: s.sessionId, model: s.model, effort: s.effort, permissionMode: s.permissionMode, images, prompt: kitNote + (body || 'See the attached image.'),
       onEvent: (e) => {
         if (s.dead) return;
         if (e.type === 'thread.started' && e.thread_id) { s.sessionId = e.thread_id; this.status(s); return; }
@@ -1058,6 +1076,14 @@ export class ChatManager {
   }
 
   // an account is being removed: end every chat running on it (sameDir compares folders). Returns how many.
+  // (a Codex account: its chats, by their Codex home)
+  killCodexAccount(sameDir) {
+    let n = 0;
+    for (const [id, s] of [...this.sessions]) if (s.agent === 'codex' && s.codexHome && sameDir(s.codexHome)) { this.kill(id); n++; }
+    for (const set of this.background.values()) for (const s of [...set]) if (s.agent === 'codex' && s.codexHome && sameDir(s.codexHome)) { this.stop(s); n++; }
+    return n;
+  }
+
   killAccount(sameDir) {
     let n = 0;
     for (const [id, s] of [...this.sessions]) if (s.configDir && sameDir(s.configDir)) { this.kill(id); n++; }

@@ -11,7 +11,8 @@ import { ProjectManager } from './projects.js';
 import { MediaService } from './media.js';
 import { TerminalManager, listClaudeProfiles } from './terminals.js';
 import { projectChats, renameChat, moveChatName, adoptChats, chatName } from './chathistory.js';
-import { codexSessions, codexChats } from './codex.js';
+import { codexChats, codexHome } from './codex.js';
+import { listCodexProfiles, listCodexAccounts, addCodexProfile, removeCodexProfile, codexSignOut, startCodexLoginFor, getCodexLogin, cancelCodexLogin, cancelAllCodexLogins, knownCodexProfile } from './codexaccounts.js';
 import { ChatManager, migrateChatOff } from './chats.js';
 import { chatLinks, freshSequences, linkedSequence, setChatLink, moveChatLink, healChatLinks } from './chatlinks.js';
 import { RenderManager } from './render.js';
@@ -84,6 +85,7 @@ const terminals = new TerminalManager({ port: PORT, emit: emitProject });
 migrateChatOff().catch((err) => console.warn('[chats]', err.message));
 const chats = new ChatManager({
   port: PORT, emit: emitProject, accountOf: (id) => accountFor(id), agentOf: (id) => agentFor(id),
+  codexAccountOf: (id) => codexAccountFor(id), codexAccounts: () => listCodexProfiles(),
   // (a chat started for a sequence has no id until its first reply: linkSeq names that sequence till then)
   linkOf: (id, sessionId, linkSeq) => { const h = projects.handles.get(id); return h ? linkedSequence(h, sessionId) || (linkSeq && h.doc?.sequences.find((x) => x.id === linkSeq)) || null : null; },
   // a chat learned its session id: link it if it was started for a sequence, or carry its link over to the new id
@@ -217,6 +219,13 @@ function accountFor(id) {
 // details, frames, review comments, exports with share links), the messages chats and exports send to the phone, and
 // the phone's Activity list.
 const remote = createRemote({ projects, renders, chats, media, motion, prerender, accountFor, agentFor: (id) => agentFor(id), kitLaunch, phoneNotify, shareFile, accountKey, accountLabel });
+// Codex account per project: a Codex home folder (codexaccounts.js); none chosen: the default for new projects
+// (Settings), else Codex's own default (~/.codex). An account that was removed falls back the same way.
+function codexAccountFor(id) {
+  const cfg = getConfig();
+  const dir = cfg.projectCodexAccounts?.[id] || cfg.codexHomeDir || null;
+  return dir && knownCodexProfile(dir) ? dir : null;
+}
 async function setProjectAccount(id, dir) {
   await updateConfig({ projectAccounts: { ...(getConfig().projectAccounts || {}), [id]: dir || null } });
 }
@@ -234,7 +243,7 @@ async function setProjectAgent(id, agent) {
   return chats.agentChanged(id);
 }
 // saved chats for the project's agent (Claude: from every account, see chathistory.js)
-const chatCount = (id, dir) => (agentFor(id) === 'codex' ? codexSessions(dir).length : projectChats(dir).length);
+const chatCount = (id, dir) => (agentFor(id) === 'codex' ? codexChats(dir, 200, listCodexProfiles()).length : projectChats(dir).length);
 
 async function needProject(id) {
   const h = await projects.get(id);
@@ -369,6 +378,7 @@ route('GET', '/api/state', async () => ({
   welcome: !process.env.JIMMY_NO_WELCOME, // first-start setup and tour (off in the test runs that don't test them)
   ffmpeg: !!FFMPEG, appDir: toPosix(APP_DIR), platform: process.platform, home: os.homedir(),
   claudeProfiles: listClaudeProfiles(), claudeConfigDir: getConfig().claudeConfigDir || process.env.CLAUDE_CONFIG_DIR || null,
+  codexProfiles: listCodexProfiles(), codexHomeDir: getConfig().codexHomeDir || null,
   proxyMode: getConfig().proxy?.mode || 'auto',
   performance: { ...getConfig().performance, usage: perf().usage }, cpuCount: CPU_COUNT,
   prerender: getConfig().prerender, renderSlots: renderSlots().slots, budget: budget.info(), gpu: gpuInfo(), cacheDir: getConfig().cacheDir || null,
@@ -394,6 +404,7 @@ route('POST', '/api/settings', async (req) => {
   const body = await readJsonBody(req);
   const patch = {};
   if ('claudeConfigDir' in body) patch.claudeConfigDir = body.claudeConfigDir || null;
+  if ('codexHomeDir' in body) patch.codexHomeDir = body.codexHomeDir || null;
   if (body.seen && typeof body.seen === 'object') patch.seen = { ...seenMarks(), ...Object.fromEntries(['setup', 'home', 'editor'].filter((k) => k in body.seen).map((k) => [k, !!body.seen[k]])) };
   if (body.performance) {
     const p = body.performance;
@@ -1133,7 +1144,7 @@ route('POST', '/api/p/:id/terminal/start', async (req, { id }) => {
   await setProjectAgent(id, body.agent);
   const configDir = accountFor(id);
   const kit = await kitLaunch(h.doc?.ip).catch(() => null);
-  return terminals.start(id, h.dir, { mode: body.mode, cols: body.cols, rows: body.rows, configDir, kit, agent: agentFor(id) });
+  return terminals.start(id, h.dir, { mode: body.mode, cols: body.cols, rows: body.rows, configDir, kit, agent: agentFor(id), codexHome: codexAccountFor(id) });
 });
 route('POST', '/api/p/:id/terminal/stop', async (_req, { id }) => { terminals.kill(id); return { ok: true }; });
 route('POST', '/api/p/:id/terminal/send', async (req, { id }) => {
@@ -1145,7 +1156,7 @@ route('POST', '/api/p/:id/terminal/send', async (req, { id }) => {
 route('GET', '/api/p/:id/terminal', async (_req, { id }) => {
   const h = await needProject(id);
   const configDir = accountFor(id) || path.join(os.homedir(), '.claude');
-  return { ...terminals.info(id), chats: chatCount(id, h.dir), configDir, agent: agentFor(id) };
+  return { ...terminals.info(id), chats: chatCount(id, h.dir), configDir, codexDir: codexHome(codexAccountFor(id)), agent: agentFor(id) };
 });
 route('GET', '/api/p/:id/autofix', async (_req, { id }) => ({ on: autofixFor(id) }));
 route('POST', '/api/p/:id/autofix', async (req, { id }) => {
@@ -1156,8 +1167,9 @@ route('POST', '/api/p/:id/autofix', async (req, { id }) => {
 route('POST', '/api/p/:id/account', async (req, { id }) => {
   const body = await readJsonBody(req);
   if (body.configDir !== undefined) await setProjectAccount(id, body.configDir);
+  if (body.codexDir !== undefined) await updateConfig({ projectCodexAccounts: { ...(getConfig().projectCodexAccounts || {}), [id]: body.codexDir || null } });
   const chatBusy = await setProjectAgent(id, body.agent);
-  return { ok: true, configDir: accountFor(id), agent: agentFor(id), chatBusy };
+  return { ok: true, configDir: accountFor(id), codexDir: codexHome(codexAccountFor(id)), agent: agentFor(id), chatBusy };
 });
 
 // chat (Claude Code in stream-json mode, shown as a chat window)
@@ -1221,7 +1233,7 @@ route('POST', '/api/p/:id/chat/send', async (req, { id }) => {
 route('GET', '/api/p/:id/chats', async (_req, { id }) => {
   const h = await needProject(id);
   // a project on Codex lists Codex's chats (its own saved sessions for this folder)
-  if (agentFor(id) === 'codex') return { chats: codexChats(h.dir).map(({ file, ...c }) => ({ ...c, name: chatName(c.id), title: chatName(c.id) || c.title })), current: chats.info(id).sessionId || null, live: chats.live(id), agent: 'codex' };
+  if (agentFor(id) === 'codex') return { chats: codexChats(h.dir, 200, listCodexProfiles()).map(({ file, home, ...c }) => ({ ...c, name: chatName(c.id), title: chatName(c.id) || c.title })), current: chats.info(id).sessionId || null, live: chats.live(id), agent: 'codex' };
   await adoptChats(h.dir);
   return { chats: projectChats(h.dir).slice(0, 200), current: chats.info(id).sessionId || null, live: chats.live(id) };
 });
@@ -1306,6 +1318,30 @@ route('POST', '/api/accounts/remove', async (req) => {
   let moved = 0;
   for (const [id, d] of Object.entries(projectAccounts)) if (d && sameDir(d)) { projectAccounts[id] = null; moved++; }
   await updateConfig({ projectAccounts, ...(cfg.claudeConfigDir && sameDir(cfg.claudeConfigDir) ? { claudeConfigDir: null } : {}) });
+  return { account, stopped, projects: moved };
+});
+
+// Codex accounts (codexaccounts.js): each a Codex home folder with its own sign-in and chats.
+route('GET', '/api/codex-accounts', async (_req, _p, url) => ({ accounts: await listCodexAccounts({ fresh: url.searchParams.has('fresh') }) }));
+route('POST', '/api/codex-accounts', async (req) => ({ account: await addCodexProfile((await readJsonBody(req)).name) }));
+route('POST', '/api/codex-accounts/login', async (req) => ({ login: startCodexLoginFor((await readJsonBody(req)).dir) }));
+route('GET', '/api/codex-accounts/login/:lid', async (_req, { lid }) => ({ login: getCodexLogin(lid) }));
+route('POST', '/api/codex-accounts/login/:lid/cancel', async (_req, { lid }) => { cancelCodexLogin(lid); return { ok: true }; });
+route('POST', '/api/codex-accounts/logout', async (req) => ({ account: await codexSignOut((await readJsonBody(req)).dir) }));
+// removing one: its chats and Codex terminals end first (their files are in its folder); projects on it go back to the default
+route('POST', '/api/codex-accounts/remove', async (req) => {
+  const { dir } = await readJsonBody(req);
+  if (!dir) throw httpError(400, 'Which account?');
+  const norm = (p) => path.resolve(String(p)).replace(/[\\/]+$/, '');
+  const sameDir = (p) => (process.platform === 'win32' ? norm(p).toLowerCase() === norm(dir).toLowerCase() : norm(p) === norm(dir));
+  const stopped = chats.killCodexAccount(sameDir) + terminals.killCodexAccount(sameDir);
+  if (stopped) await new Promise((r) => setTimeout(r, 1000));
+  const account = await removeCodexProfile(dir);
+  const cfg = getConfig();
+  const projectCodexAccounts = { ...(cfg.projectCodexAccounts || {}) };
+  let moved = 0;
+  for (const [id, d] of Object.entries(projectCodexAccounts)) if (d && sameDir(d)) { projectCodexAccounts[id] = null; moved++; }
+  await updateConfig({ projectCodexAccounts, ...(cfg.codexHomeDir && sameDir(cfg.codexHomeDir) ? { codexHomeDir: null } : {}) });
   return { account, stopped, projects: moved };
 });
 
@@ -1868,6 +1904,7 @@ function shutdown() {
     else spawn('sh', ['-c', `sleep 3; kill -9 ${process.pid}`], { detached: true, stdio: 'ignore' }).unref();
   } catch { /* exits normally below */ }
   cancelAllLogins();
+  cancelAllCodexLogins();
   terminals.killAll();
   chats.killAll();
   renders.shutdown();

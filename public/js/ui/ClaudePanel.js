@@ -221,6 +221,20 @@ export function ClaudePanel({ tab }) {
     } else if (chatRunning) notify('Claude is replying. The new account starts with your next chat.', 'info');
     else if (termRunning) notify('Start a new chat in the terminal to use the new account', 'info');
   };
+  // Codex: each project its own Codex account too (a Codex home folder); an idle chat moves to it at once
+  const setCodexProfile = async (v) => {
+    await post(`/api/p/${pid}/account`, { codexDir: v || null });
+    setInfo(await get(`/api/p/${pid}/terminal`));
+    const name = codexProfiles.find((p) => p.dir === v)?.name || 'the default Codex account';
+    if (chatRunning && !chat?.busy) {
+      await chatStart(chat.sessionId ? 'resume' : 'new', chat.sessionId);
+      notify(chat.sessionId ? `This chat continues on ${name}` : `New chat on ${name}`, 'claude');
+    } else if (chatRunning) notify('Codex is replying. The new account starts with your next message.', 'info');
+    else {
+      chatSession(pid).store.set({ info: await get(`/api/p/${pid}/chat`) });
+      if (termRunning) notify('Start a new session in the terminal to use the new account', 'info');
+    }
+  };
   const chatStart = async (mode, sessionId) => {
     try { await startChat(pid, mode, sessionId); } catch (err) { notify(err.message, 'error'); }
   };
@@ -237,6 +251,7 @@ export function ClaudePanel({ tab }) {
     else if (termRunning) notify(`Start a new session in the terminal to switch to ${name}`, 'info');
   };
   const profiles = server?.claudeProfiles || [];
+  const codexProfiles = server?.codexProfiles || [];
   const folder = dir ? dir.split(/[\\/]/).pop() : '';
   const running = view === 'chat' ? chatRunning : termRunning;
 
@@ -254,25 +269,27 @@ export function ClaudePanel({ tab }) {
       ${view === 'chat' ? html`
         ${profiles.length > 1 && agent !== 'codex' ? html`<${Select} class="select-sm claude-acct" title="Claude account for this project" value=${info?.configDir || ''} onChange=${setProfile}
           options=${[{ value: '', label: 'Default account' }, ...profiles.map((p) => ({ value: p.dir, label: p.name }))]} />` : null}
-        ${agent !== 'codex' ? html`<span class="cc-hist-btn">
+        ${codexProfiles.length > 1 && agent === 'codex' ? html`<${Select} class="select-sm claude-acct" title="Codex account for this project" value=${codexValue(info?.codexDir, codexProfiles)} onChange=${setCodexProfile}
+          options=${codexProfiles.map((p) => ({ value: p.isDefault ? '' : p.dir, label: p.name }))} />` : null}
+        <span class="cc-hist-btn">
           <${IconButton} icon="clock" title=${bgBusy ? `All chats for this project (${bgBusy} working in the background)` : 'All chats for this project (from every account)'} active=${history} onClick=${() => setHistory(!history)} />
-          ${bgBusy ? html`<i class="cc-hist-dot"></i>` : null}</span>` : null}
+          ${bgBusy ? html`<i class="cc-hist-dot"></i>` : null}</span>
         <${IconButton} icon="plus" title="New chat" onClick=${() => chatStart('new')} />
         ${chatRunning ? html`<${IconButton} icon="x" title="End this chat session" onClick=${() => post(`/api/p/${pid}/chat/stop`)} />` : null}` : null}
     </header>
-    ${view === 'chat' && chatRunning && agent !== 'codex' ? html`<div class="claude-chat-title">
+    ${view === 'chat' && chatRunning ? html`<div class="claude-chat-title">
       ${naming != null ? html`<input class="input" value=${naming} placeholder=${chatTitle || 'Chat name'} ref=${focusOnce}
           onInput=${(e) => setNaming(e.currentTarget.value)} onBlur=${saveTitle}
           onKeyDown=${(e) => { if (e.key === 'Enter') e.currentTarget.blur(); else if (e.key === 'Escape') { e.stopPropagation(); setNaming(null); } }} />`
         : html`<span class="claude-chat-name" title=${chatTitle || ''} onDblClick=${() => sid && setNaming(chatTitle || '')}>${chatTitle || (sid ? 'Chat' : 'New chat')}</span>
           ${sid ? html`<${IconButton} icon="pen" size=${12} title="Rename this chat" onClick=${() => setNaming(chatTitle || '')} />` : null}
-          ${sid ? html`<${ChatSequencePicker} tab=${tab} sid=${sid} />` : null}`}
+          ${sid && agent !== 'codex' ? html`<${ChatSequencePicker} tab=${tab} sid=${sid} />` : null}`}
     </div>` : null}
     ${view === 'chat' && agent !== 'codex' ? html`<${LinkedChats} tab=${tab} shownSid=${sid} onOpen=${(id) => chatStart('resume', id)} onNew=${(seqId) => startChat(pid, 'new', null, { linkSequence: seqId }).catch((err) => notify(err.message, 'error'))} />` : null}
     ${view === 'chat'
       ? html`<div class="claude-body is-chat"><${ClaudeChat} key=${pid} tab=${tab} chatsCount=${info?.chats || 0}
           onNew=${() => chatStart('new')} onContinue=${() => chatStart('continue')} onHistory=${() => setHistory(true)} /></div>`
-      : html`<${TerminalView} tab=${tab} info=${info} agent=${agent} folder=${folder} dir=${dir} profiles=${profiles} setProfile=${setProfile} />`}
+      : html`<${TerminalView} tab=${tab} info=${info} agent=${agent} folder=${folder} dir=${dir} profiles=${profiles} setProfile=${setProfile} codexProfiles=${codexProfiles} setCodexProfile=${setCodexProfile} />`}
     ${history && view === 'chat' ? html`<${ChatHistory} tab=${tab} pid=${pid} current=${chatRunning ? chat?.sessionId : null}
       onPick=${(id) => { setHistory(false); if (id !== chat?.sessionId || !chatRunning) chatStart('resume', id); }} onClose=${() => setHistory(false)} />` : null}
   </aside>`;
@@ -327,6 +344,8 @@ const ago = (ms) => {
 
 // Every saved chat for this project, whichever Claude account it was made with. Picking one continues it
 // with the project's current account (the server copies the chat over when needed).
+// the Codex account menu's value: '' for the default account, else its folder as listed
+const codexValue = (dir, list) => { const n = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase(); const p = list.find((x) => n(x.dir) === n(dir)); return !p || p.isDefault ? '' : p.dir; };
 const focusOnce = (el) => { if (el && !el.dataset.focused) { el.dataset.focused = '1'; el.focus(); el.select(); } };
 
 // Chats keep working in the background when another one is opened; the list shows which are still going.
@@ -380,7 +399,7 @@ function ChatHistory({ tab, pid, current, onPick, onClose }) {
   </div>`;
 }
 
-function TerminalView({ tab, info, agent, folder, dir, profiles, setProfile }) {
+function TerminalView({ tab, info, agent, folder, dir, profiles, setProfile, codexProfiles = [], setCodexProfile }) {
   const terminal = useStore(tab.store, (s) => s.terminal);
   const hostRef = useRef(null);
   const [busy, setBusy] = useState(false);
@@ -427,6 +446,10 @@ function TerminalView({ tab, info, agent, folder, dir, profiles, setProfile }) {
           ${profiles.length > 1 && agent !== 'codex' ? html`<label class="claude-profile"><span>Account</span>
             <${Select} class="select-sm" value=${info?.configDir || ''} onChange=${setProfile}
               options=${[{ value: '', label: 'Default environment' }, ...profiles.map((p) => ({ value: p.dir, label: p.name }))]} />
+          </label>` : null}
+          ${codexProfiles.length > 1 && agent === 'codex' ? html`<label class="claude-profile"><span>Account</span>
+            <${Select} class="select-sm" value=${codexValue(info?.codexDir, codexProfiles)} onChange=${setCodexProfile}
+              options=${codexProfiles.map((p) => ({ value: p.isDefault ? '' : p.dir, label: p.name }))} />
           </label>` : null}
           ${agent === 'codex' ? html`<button class="link-btn" disabled=${busy} onClick=${() => start('login')}>Sign in to Codex (ChatGPT account)…</button>` : null}
         </div>

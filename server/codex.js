@@ -8,7 +8,10 @@ import { spawn } from 'node:child_process';
 import { readJsonSafe } from './util.js';
 
 const isWin = process.platform === 'win32';
-export const codexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+// A Codex account is a Codex home folder (CODEX_HOME): ~/.codex, or another one such as ~/.codex-work (codexaccounts.js).
+// home: the account's folder; none = the default (CODEX_HOME as Jimmy was started with, else ~/.codex).
+export const codexHome = (home) => home || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+export const codexEnv = (env, home) => { if (home) env.CODEX_HOME = home; return env; };
 const same = (a, b) => {
   const n = (p) => { try { return fs.realpathSync.native(p).toLowerCase(); } catch { return path.resolve(p).toLowerCase(); } };
   return n(a) === n(b);
@@ -16,30 +19,31 @@ const same = (a, b) => {
 
 // The models Codex offers this account, as its own /model picker lists them (in its order), from a catalog:
 // `codex debug models` output or Codex's cache of it (models_cache.json).
-export function codexModels(catalog = readJsonSafe(path.join(codexHome(), 'models_cache.json'), null)) {
+export function codexModels(catalog, home) {
+  if (catalog === undefined) catalog = readJsonSafe(path.join(codexHome(home), 'models_cache.json'), null);
   const list = (catalog?.models || []).filter((m) => m?.slug && m.visibility === 'list')
     .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999)).map((m) => ({
       value: m.slug, displayName: m.display_name || m.slug, description: m.description || '',
       efforts: (m.supported_reasoning_levels || []).map((x) => x?.effort || x).filter((e) => typeof e === 'string' && /^[a-z]+$/.test(e)),
     }));
-  const def = codexDefaultModel();
+  const def = codexDefaultModel(home);
   const named = list.find((m) => m.value === def)?.displayName || def;
   return [{ value: '', displayName: `Default${named ? ` · ${named}` : ''}`, description: 'Your Codex default model', efforts: [] }, ...list];
 }
 
 // the model set in Codex's config.toml (`model = "…"`), if any
-function codexDefaultModel() {
+function codexDefaultModel(home) {
   try {
-    const top = fs.readFileSync(path.join(codexHome(), 'config.toml'), 'utf8').split(/^\s*\[/m)[0]; // before the first [table]
+    const top = fs.readFileSync(path.join(codexHome(home), 'config.toml'), 'utf8').split(/^\s*\[/m)[0]; // before the first [table]
     return /^\s*model\s*=\s*["']([^"']+)["']/m.exec(top)?.[1] || '';
   } catch { return ''; }
 }
 
 // Asks Codex for the account's current catalog (it refreshes its cache when that is old). Resolves the list, or null.
-export function fetchCodexModels() {
+export function fetchCodexModels(home) {
   return new Promise((resolve) => {
     let proc;
-    try { proc = spawn(isWin ? 'codex debug models' : 'codex', isWin ? [] : ['debug', 'models'], { shell: isWin, windowsHide: true, cwd: os.tmpdir() }); } catch { resolve(null); return; }
+    try { proc = spawn(isWin ? 'codex debug models' : 'codex', isWin ? [] : ['debug', 'models'], { shell: isWin, windowsHide: true, cwd: os.tmpdir(), env: codexEnv({ ...process.env }, home) }); } catch { resolve(null); return; }
     let out = '';
     const timer = setTimeout(() => { try { proc.kill(); } catch { /* gone */ } }, 30000);
     proc.stdout.on('data', (d) => { out += d; });
@@ -49,15 +53,15 @@ export function fetchCodexModels() {
       clearTimeout(timer);
       let catalog = null;
       try { catalog = code === 0 ? JSON.parse(out) : null; } catch { /* not JSON */ }
-      resolve(Array.isArray(catalog?.models) && catalog.models.length ? codexModels(catalog) : null);
+      resolve(Array.isArray(catalog?.models) && catalog.models.length ? codexModels(catalog, home) : null);
     });
   });
 }
 
 // Codex's own session files: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl, the newest first
 // (`limit` of them, from the newest days).
-function sessionFiles(limit = 8) {
-  const root = path.join(codexHome(), 'sessions');
+function sessionFiles(limit = 8, home) {
+  const root = path.join(codexHome(home), 'sessions');
   const out = [];
   const names = (d) => { try { return fs.readdirSync(d).sort().reverse(); } catch { return []; } };
   for (const y of names(root)) for (const m of names(path.join(root, y))) for (const d of names(path.join(root, y, m))) {
@@ -68,9 +72,9 @@ function sessionFiles(limit = 8) {
 }
 
 // the file of one thread (its id ends the file name)
-export function codexSessionFile(threadId) {
+export function codexSessionFile(threadId, home) {
   if (!threadId) return null;
-  return sessionFiles(400).find((f) => f.endsWith(`${threadId}.jsonl`)) || null;
+  return sessionFiles(400, home).find((f) => f.endsWith(`${threadId}.jsonl`)) || null;
 }
 
 // What Codex last noted in a session file: usage limits and how long the chat is. Codex writes a token_count event
@@ -122,9 +126,9 @@ export function codexLimits(rl, at = Date.now()) {
 }
 
 // The account's limits as Codex last saw them (its newest session file that has them), for the footer before a turn.
-export function codexLatestLimits() {
+export function codexLatestLimits(home) {
   let best = null;
-  for (const f of sessionFiles(6)) {
+  for (const f of sessionFiles(6, home)) {
     let mt = 0; try { mt = fs.statSync(f).mtimeMs; } catch { continue; }
     if (best && mt <= best.mt) continue;
     const u = codexUsage(f);
@@ -134,8 +138,8 @@ export function codexLatestLimits() {
 }
 
 // Saved Codex sessions for this folder, newest first: { id, file }.
-export function codexSessions(cwd, limit = 50) {
-  const root = path.join(codexHome(), 'sessions');
+export function codexSessions(cwd, limit = 50, home) {
+  const root = path.join(codexHome(home), 'sessions');
   const files = [];
   const walk = (d, depth) => {
     let ents = [];
@@ -154,7 +158,7 @@ export function codexSessions(cwd, limit = 50) {
     try { const fd = fs.openSync(file, 'r'); const b = Buffer.alloc(16384); first = b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, 0)).split('\n')[0]; fs.closeSync(fd); } catch { continue; }
     const id = /"id":"([^"]+)"/.exec(first)?.[1];
     const dir = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(first)?.[1];
-    if (id && dir && same(JSON.parse(`"${dir}"`), cwd)) out.push({ id, file });
+    if (id && dir && same(JSON.parse(`"${dir}"`), cwd)) out.push({ id, file, home: codexHome(home) });
     if (out.length >= limit) break;
   }
   return out;
@@ -217,11 +221,21 @@ export function loadCodexHistory(file) {
   return log;
 }
 
-// The project's Codex chats for the history list, newest first, in the shape of Claude's (chathistory.js projectChats):
-// { id, title, updatedAt, size, accounts }. The title is the chat's first message.
-export function codexChats(cwd, limit = 200) {
+// The project's Codex chats for the history list, from every Codex account (accounts: [{ name, dir }]), newest first, in
+// the shape of Claude's (chathistory.js projectChats): { id, title, updatedAt, size, accounts: [names], file, home }.
+// A chat on two accounts (continued on another) is listed once, by its newest copy. The title is its first message.
+export function codexChats(cwd, limit = 200, accounts = [{ name: 'Codex', dir: codexHome() }]) {
+  const byId = new Map();
+  for (const a of accounts) {
+    for (const c of codexSessions(cwd, limit, a.dir)) {
+      let mt = 0; try { mt = fs.statSync(c.file).mtimeMs; } catch { continue; }
+      const prev = byId.get(c.id);
+      const names = [...new Set([...(prev?.names || []), a.name])];
+      if (!prev || mt > prev.mt) byId.set(c.id, { ...c, mt, names }); else prev.names = names;
+    }
+  }
   const out = [];
-  for (const { id, file } of codexSessions(cwd, limit)) {
+  for (const { id, file, home, names } of [...byId.values()].sort((a, b) => b.mt - a.mt).slice(0, limit)) {
     let st; try { st = fs.statSync(file); } catch { continue; }
     let title = '';
     try {
@@ -238,15 +252,36 @@ export function codexChats(cwd, limit = 200) {
         if (t) { title = stripJimmyNote(t).replace(/\s+/g, ' ').trim().slice(0, 80); break; }
       }
     } catch { /* unreadable */ }
-    out.push({ id, title: title || 'Untitled chat', updatedAt: st.mtimeMs, size: st.size, accounts: ['Codex'], file });
+    out.push({ id, title: title || 'Untitled chat', updatedAt: st.mtimeMs, size: st.size, accounts: names, file, home });
   }
   return out.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+// Make a chat continuable on the account at `home`: Codex finds a thread by its file under its own sessions folder, so
+// the newest copy (from whichever account) is copied there, at the same place, when this account doesn't have it.
+// Returns the file on that account, or null if no account has the chat.
+export function bringCodexChat(threadId, home, accounts = []) {
+  if (!threadId || !/^[\w-]+$/.test(threadId)) return null;
+  let newest = null;
+  for (const a of [{ dir: codexHome(home) }, ...accounts]) {
+    const f = codexSessionFile(threadId, a.dir);
+    if (!f) continue;
+    let m = 0; try { m = fs.statSync(f).mtimeMs; } catch { continue; }
+    if (!newest || m > newest.m) newest = { f, m, root: path.join(codexHome(a.dir), 'sessions') };
+  }
+  if (!newest) return null;
+  const mine = path.join(codexHome(home), 'sessions', path.relative(newest.root, newest.f));
+  if (same(newest.f, mine)) return mine;
+  fs.mkdirSync(path.dirname(mine), { recursive: true });
+  fs.copyFileSync(newest.f, mine);
+  fs.utimesSync(mine, new Date(), new Date(newest.m)); // keeps its place in the list until it's continued
+  return mine;
 }
 
 const SANDBOX = { plan: 'read-only', auto: 'danger-full-access' }; // everything else: workspace-write
 
 // Run one turn: `codex exec [resume <thread>] --json … -` with the prompt on stdin. onEvent gets each JSON event.
-export function runCodexTurn({ cwd, env, threadId, model, effort, permissionMode, images = [], prompt, onEvent, onClose }) {
+export function runCodexTurn({ cwd, env, home, threadId, model, effort, permissionMode, images = [], prompt, onEvent, onClose }) {
   const sandbox = SANDBOX[permissionMode] || 'workspace-write';
   const args = ['exec'];
   if (threadId) args.push('resume', threadId);
@@ -258,7 +293,7 @@ export function runCodexTurn({ cwd, env, threadId, model, effort, permissionMode
   for (const img of images) args.push('-i', img);
   args.push('-');
   const q = (a) => (isWin ? (/[\s"&|<>^()]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a) : a);
-  const proc = spawn(isWin ? `codex ${args.map(q).join(' ')}` : 'codex', isWin ? [] : args, { cwd, env, shell: isWin, windowsHide: true });
+  const proc = spawn(isWin ? `codex ${args.map(q).join(' ')}` : 'codex', isWin ? [] : args, { cwd, env: codexEnv({ ...env }, home), shell: isWin, windowsHide: true });
   let buf = '', err = '';
   proc.stdout.on('data', (d) => {
     buf += d;

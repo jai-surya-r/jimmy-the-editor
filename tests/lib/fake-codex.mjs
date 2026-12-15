@@ -1,5 +1,5 @@
 // A stand-in for the `codex` CLI, for tests of Codex in the chat: no Codex is started.
-// - `codex debug models` prints the catalog in FAKE_CODEX_CATALOG.
+// - `codex debug models` prints the catalog in FAKE_CODEX_CATALOG (or the account folder's own catalog.json).
 // - `codex exec [resume <id>] … -` reads the prompt from stdin, appends { args, prompt } to FAKE_CODEX_LOG, writes what
 //   Codex writes to its session file under CODEX_HOME (the meta line, the messages, a token_count with the chat's size
 //   and the account's limits: FAKE_CODEX_LIMITS, JSON, else 42% of the 5 hours and 91% of the week) and prints the
@@ -10,20 +10,32 @@ import path from 'node:path';
 
 const args = process.argv.slice(2);
 if (args[0] === 'debug' && args[1] === 'models') {
-  process.stdout.write(fs.readFileSync(process.env.FAKE_CODEX_CATALOG, 'utf8'));
+  // (an account folder with its own catalog.json: that account's list)
+  const own = path.join(process.env.CODEX_HOME || '.', 'catalog.json');
+  process.stdout.write(fs.readFileSync(fs.existsSync(own) ? own : process.env.FAKE_CODEX_CATALOG, 'utf8'));
   process.exit(0);
 }
-if (args[0] !== 'exec') process.exit(1);
+// sign-in: `login` writes auth.json in CODEX_HOME (after printing a sign-in link), `logout` removes it, `login status` says which
+const auth = path.join(process.env.CODEX_HOME || '.', 'auth.json');
+if (args[0] === 'login' && args[1] === 'status') { process.stdout.write(fs.existsSync(auth) ? 'Logged in using ChatGPT\n' : 'Not logged in\n'); process.exit(fs.existsSync(auth) ? 0 : 1); }
+if (args[0] === 'login') {
+  process.stdout.write('Starting local login server on http://localhost:1455.\nIf your browser did not open, navigate to this URL to authenticate:\n\nhttps://auth.example.test/oauth/authorize?fake=1\n');
+  setTimeout(() => { fs.writeFileSync(auth, '{"fake":true}'); process.stdout.write('Successfully logged in\n'); process.exit(0); }, 600);
+}
+else if (args[0] === 'logout') { fs.rmSync(auth, { force: true }); process.stdout.write('Successfully logged out\n'); process.exit(0); }
+else if (args[0] !== 'exec') process.exit(1);
 
 let prompt = '';
 process.stdin.on('data', (d) => { prompt += d; });
 process.stdin.on('end', () => {
   const resume = args[1] === 'resume' ? args[2] : null;
   const id = resume || `00000000-fake-4000-8000-${String(Date.now()).slice(-12)}`;
-  if (process.env.FAKE_CODEX_LOG) fs.appendFileSync(process.env.FAKE_CODEX_LOG, `${JSON.stringify({ args, prompt, cwd: process.cwd() })}\n`);
+  if (process.env.FAKE_CODEX_LOG) fs.appendFileSync(process.env.FAKE_CODEX_LOG, `${JSON.stringify({ args, prompt, cwd: process.cwd(), home: process.env.CODEX_HOME || null })}\n`);
   const dir = path.join(process.env.CODEX_HOME, 'sessions', '2026', '12', '15');
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `rollout-2026-12-15T10-00-00-${id}.jsonl`);
+  // (a resumed thread goes on in its own file, wherever it is, as Codex does)
+  const find = (d) => { for (const e of (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }) : [])) { const p = path.join(d, e.name); if (e.isDirectory()) { const r = find(p); if (r) return r; } else if (e.name.endsWith(`${id}.jsonl`)) return p; } return null; };
+  const file = (resume && find(path.join(process.env.CODEX_HOME, 'sessions'))) || path.join(dir, `rollout-2026-12-15T10-00-00-${id}.jsonl`);
   const line = (type, payload) => `${JSON.stringify({ timestamp: new Date().toISOString(), type, payload })}\n`;
   const now = Math.floor(Date.now() / 1000);
   const limits = process.env.FAKE_CODEX_LIMITS ? JSON.parse(process.env.FAKE_CODEX_LIMITS) : {

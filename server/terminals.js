@@ -47,7 +47,7 @@ export class TerminalManager {
     return { exists: true, running: s.running, agent: s.agent, mode: s.mode, startedAt: s.startedAt, exitCode: s.exitCode, configDir: s.configDir };
   }
 
-  start(projectId, cwd, { mode = 'new', cols = 100, rows = 30, configDir, kit = null, agent = 'claude' } = {}) {
+  start(projectId, cwd, { mode = 'new', cols = 100, rows = 30, configDir, kit = null, agent = 'claude', codexHome = null } = {}) {
     this.kill(projectId);
     const q = (s) => (isWin ? `'${String(s).replace(/'/g, "''")}'` : `'${String(s).replace(/'/g, "'\\''")}'`);
     let cmd;
@@ -56,7 +56,7 @@ export class TerminalManager {
       ensureClaudeMd(cwd, 'AGENTS.md').catch(() => {});
       // vedit talks to the editor over http://127.0.0.1, which Codex's sandbox blocks by default
       const base = 'codex -c sandbox_workspace_write.network_access=true';
-      const last = codexSessions(cwd, 1)[0];
+      const last = codexSessions(cwd, 1, codexHome)[0];
       cmd = mode === 'login' ? 'codex login' : mode === 'resume' ? `codex resume -c sandbox_workspace_write.network_access=true`
         : mode === 'continue' && last ? `codex resume ${last.id} -c sandbox_workspace_write.network_access=true` : base;
     } else {
@@ -87,9 +87,10 @@ export class TerminalManager {
     // sessions inherit that session's identity (they would think they are its child).
     for (const k of SESSION_VARS) delete env[k];
     applyConfigDir(env, configDir);
+    if (agent === 'codex' && codexHome) env.CODEX_HOME = codexHome; // the project's Codex account
     if (!pty) throw Object.assign(new Error(`The terminal isn't available on this computer (${String(ptyError?.message || 'node-pty missing').split('\n')[0]})`), { status: 500 });
     const p = pty.spawn(shell, args, { name: 'xterm-256color', cols: Math.max(20, cols | 0), rows: Math.max(5, rows | 0), cwd, env, useConpty: true });
-    const s = { projectId, pty: p, buffer: '', clients: new Set(), mode, agent, configDir: configDir || process.env.CLAUDE_CONFIG_DIR || null, startedAt: Date.now(), running: true, exitCode: null };
+    const s = { projectId, pty: p, buffer: '', clients: new Set(), mode, agent, configDir: configDir || process.env.CLAUDE_CONFIG_DIR || null, codexHome: agent === 'codex' ? codexHome : null, startedAt: Date.now(), running: true, exitCode: null };
     p.onData((d) => {
       s.lastOutput = Date.now();
       s.buffer += d;
@@ -178,6 +179,11 @@ export class TerminalManager {
   }
 
   // an account is being removed: end the terminals running on it (sameDir compares folders). Returns how many.
+  killCodexAccount(sameDir) {
+    let n = 0;
+    for (const [id, s] of [...this.sessions]) if (s.codexHome && sameDir(s.codexHome)) { this.kill(id); n++; }
+    return n;
+  }
   killAccount(sameDir) {
     let n = 0;
     for (const [id, s] of [...this.sessions]) if (s.configDir && sameDir(s.configDir)) { this.kill(id); n++; }

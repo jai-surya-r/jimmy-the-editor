@@ -11,6 +11,7 @@ import { useStore } from '../core/store.js';
 import { openStorage } from './storage.js';
 import { openShortcuts } from './shortcuts.js';
 import { openAccounts } from './accounts.js';
+import { openCodexAccounts } from './codexaccounts.js';
 import { openPhone } from './phone.js';
 import { SetupDialog, startTour } from './welcome.js';
 
@@ -469,6 +470,7 @@ export function SettingsDialog({ close, init }) {
   const server = useStore(app, (s) => s.server);
   const [theme, setTheme] = useState(init?.theme ?? savedTheme());
   const [profile, setProfile] = useState(init?.profile ?? (server?.claudeConfigDir || ''));
+  const [codexProfile, setCodexProfile] = useState(init?.codexProfile ?? (server?.codexHomeDir || ''));
   const [proxy, setProxy] = useState(init?.proxy ?? (server?.proxyMode || 'auto'));
   const cpus = server?.cpuCount || 4;
   const [perf, setPerf] = useState(init?.perf ?? { usage: 70, priority: 'low', jobs: 2, ...(server?.performance || {}) });
@@ -480,7 +482,7 @@ export function SettingsDialog({ close, init }) {
   const setG = (k) => (v) => setGpu({ ...gpu, [k]: v });
   const [scheduler, setScheduler] = useState(init?.scheduler ?? (server?.scheduler || 'smart'));
   const [exactPause, setExactPause] = useState(init?.exactPause ?? (server?.exactPause !== false));
-  const draft = { theme, profile, proxy, perf, pre, cacheDir, gpu, scheduler, exactPause };
+  const draft = { theme, profile, codexProfile, proxy, perf, pre, cacheDir, gpu, scheduler, exactPause };
   // the power profile (server/machine.js measures the computer; server/tiers.js says what each tier sets): picking one
   // fills in its values below, which can still be changed one by one
   const machine = useStore(app, (s) => s.server?.machine);
@@ -520,7 +522,7 @@ export function SettingsDialog({ close, init }) {
   };
   const save = async () => {
     const cacheChanged = (cacheDir || '') !== (server?.cacheDir || '');
-    await post('/api/settings', { claudeConfigDir: profile || null, proxyMode: proxy, performance: perf, prerender: pre, ...(gpuInfo ? { gpu } : {}), scheduler, exactPause, ...(cacheChanged ? { cacheDir: cacheDir || null } : {}) });
+    await post('/api/settings', { claudeConfigDir: profile || null, codexHomeDir: codexProfile || null, proxyMode: proxy, performance: perf, prerender: pre, ...(gpuInfo ? { gpu } : {}), scheduler, exactPause, ...(cacheChanged ? { cacheDir: cacheDir || null } : {}) });
     applyTheme(theme);
     kept.current = true;
     app.set({ server: await get('/api/state') });
@@ -547,6 +549,12 @@ export function SettingsDialog({ close, init }) {
         <div class="field-row" style=${{ gap: '6px' }}>
           <${Select} value=${profile} onChange=${setProfile} options=${[{ value: '', label: 'Inherit from the server environment' }, ...(server?.claudeProfiles || []).map((p) => ({ value: p.dir, label: `${p.name} — ${p.dir}` }))]} />
           <${Button} icon="sparkle" title="See who is signed in, sign in or out, add an account" onClick=${() => { const back = stepAside(); close(null); openAccounts({ onBack: back }); }}>Accounts…</${Button}>
+        </div>
+      </div>
+      <div class="field"><span>Default Codex account for new projects</span>
+        <div class="field-row" style=${{ gap: '6px' }}>
+          <${Select} value=${codexProfile} onChange=${setCodexProfile} options=${(server?.codexProfiles || []).map((p) => ({ value: p.isDefault ? '' : p.dir, label: `${p.name} — ${p.dir}` }))} />
+          <${Button} icon="sparkle" title="See which Codex accounts are signed in, sign in or out, add or remove one" onClick=${() => { const back = stepAside(); close(null); openCodexAccounts({ onBack: back }); }}>Codex accounts…</${Button}>
         </div>
       </div>
       ${server?.platform === 'win32' ? html`<div class="field"><span>Power profile</span>
