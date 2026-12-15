@@ -14,7 +14,7 @@ import { getConfig, updateConfig } from './config.js';
 import { sessionSettingsFile } from './claudehooks.js';
 import { ensureClaudeMd } from './claudemd.js';
 import { historyDir, projectChats, bringChat, chatName } from './chathistory.js';
-import { codexModels, fetchCodexModels, codexSessions, loadCodexHistory, runCodexTurn, codexEventToLog } from './codex.js';
+import { codexModels, fetchCodexModels, codexSessions, loadCodexHistory, runCodexTurn, codexEventToLog, codexSessionFile, codexUsage, codexLatestLimits } from './codex.js';
 
 const isWin = process.platform === 'win32';
 const MAX_LOG = 4000;
@@ -22,6 +22,11 @@ const MODES = new Set(['default', 'acceptEdits', 'auto', 'plan']);
 const ASK_TOOLS = new Set(['AskUserQuestion']);
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const MODELS_FILE = path.join(DATA_DIR, 'claude-models.json');
+// the project's IP kit for Codex (kits.js kitLaunch: Claude loads it as a plugin)
+const codexKitNote = (kit) => {
+  const dir = kit.pluginDir.split(path.sep).join('/');
+  return `(From Jimmy: this project belongs to an IP with its own kit at ${dir}: skills/<name>/SKILL.md, references/, rules/, notes/. When a task needs a skill, read and follow the matching SKILL.md from there, and only skills from this kit unless the user names another.)`;
+};
 const LIMITS_FILE = path.join(DATA_DIR, 'claude-limits.json');
 const accountKey = (configDir) => path.resolve(configDir || path.join(os.homedir(), '.claude')).toLowerCase();
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -163,8 +168,10 @@ export class ChatManager {
     // a chat that has ended doesn't decide: the agent the project is set to does (its models are the ones offered)
     const agent = s?.running ? s.agent || 'claude' : this.agentOf(projectId);
     const models = agent === 'codex' ? this.codexModels() : null;
-    if (!s) return { running: false, agent, models: models || this.models, limits: agent === 'codex' ? null : this.limitsFor(this.accountOf(projectId)) };
-    if (agent === 'codex') return { running: s.running, agent, busy: s.busy, turnStart: s.busy ? s.turnStart : null, model: s.model, effort: s.effort, permissionMode: s.permissionMode, sessionId: s.sessionId, startedAt: s.startedAt, models };
+    // (an ended chat of the other agent says nothing about this one)
+    if (!s || (s.agent || 'claude') !== agent) return { running: false, agent, models: models || this.models, limits: agent === 'codex' ? this.codexLimits() : this.limitsFor(this.accountOf(projectId)) };
+    if (agent === 'codex') return { running: s.running, agent, busy: s.busy, turnStart: s.busy ? s.turnStart : null, model: s.model, effort: s.effort, permissionMode: s.permissionMode, sessionId: s.sessionId, startedAt: s.startedAt, models,
+      limits: this.codexLimits(), context: s.context, contextWindow: s.contextWindow };
     return { running: s.running, agent, busy: s.busy, turnStart: s.busy ? s.turnStart : null, mcp: s.mcp || null, tasks: this.tasksInfo(s), shells: [...(s.shells?.keys() || [])], limits: this.limitsFor(s.configDir), model: s.model, effort: s.effort, permissionMode: s.permissionMode, sessionId: s.sessionId, startedAt: s.startedAt, models: s.models || this.models,
       context: s.context, contextWindow: s.contextWindow, compacting: !!s.compacting, lastCallAt: s.lastCallAt, cacheTtl: s.cacheTtl };
   }
@@ -188,6 +195,23 @@ export class ChatManager {
     return this._cx.list;
   }
 
+  // Codex's usage limits (one Codex account for every project), as its session files last noted them: from the turn
+  // that just ended (codexRead), else the newest session file, looked at once a minute at most.
+  codexLimits() {
+    if (!this._cxLim || Date.now() - this._cxLim.at > 60e3) this._cxLim = { at: Date.now(), limits: codexLatestLimits() };
+    return this._cxLim.limits;
+  }
+
+  // what Codex noted in this chat's session file: how long the chat is, and the account's limits
+  codexRead(s) {
+    if (!s.sessionId) return;
+    if (!s.file || !s.file.endsWith(`${s.sessionId}.jsonl`)) s.file = codexSessionFile(s.sessionId);
+    const u = s.file && codexUsage(s.file);
+    if (!u) return;
+    if (u.context) { s.context = u.context; s.contextWindow = u.contextWindow; }
+    if (u.limits) this._cxLim = { at: Date.now(), limits: u.limits };
+  }
+
   // The project was switched between Claude and Codex. An idle chat of the other agent is put aside (it stays in the
   // chat list, and one linked to a sequence keeps running in the background), so the panel offers the new agent and
   // its models at once. One still replying is left to finish: true then, and the switch applies to the next chat.
@@ -198,6 +222,7 @@ export class ChatManager {
       this.park(projectId);
     }
     this.broadcast(projectId, { t: 'reset', info: this.info(projectId), log: this.sessions.get(projectId)?.log || [] });
+    this.emit(projectId, { type: 'chat', projectId, info: this.info(projectId) });
     this.emitLive(projectId);
     return false;
   }
@@ -214,7 +239,7 @@ export class ChatManager {
     // a chat still live in the background comes back as it is (one busy on another account too; an idle one reopens)
     if (live && (offKey(live.configDir) === offKey(configDir) || live.busy)) return this.show(live);
     if (live) this.stop(live);
-    if (agent === 'codex') return this.startCodex(projectId, cwd, { mode, model, effort, permissionMode });
+    if (agent === 'codex') return this.startCodex(projectId, cwd, { mode, model, effort, permissionMode, kit });
     // continue the newest chat, or a picked one, from whichever account it was made with
     const resumeId = want ? bringChat(configDir, cwd, want) : null;
     const s = this.spawn(projectId, cwd, { resumeId, model, effort, permissionMode, configDir, kit });
@@ -449,7 +474,7 @@ export class ChatManager {
   }
 
   // Codex: no long-running process; each message runs one `codex exec` turn on the same thread.
-  startCodex(projectId, cwd, { mode, model, effort, permissionMode }) {
+  startCodex(projectId, cwd, { mode, model, effort, permissionMode, kit }) {
     const last = mode === 'continue' ? codexSessions(cwd, 1)[0] : null;
     ensureClaudeMd(cwd, 'AGENTS.md').catch(() => {});
     const s = {
@@ -457,7 +482,9 @@ export class ChatManager {
       // Codex has levels of its own (ultra…): any its list offered
       effort: /^[a-z]+$/.test(effort || '') ? effort : '', permissionMode, sessionId: last?.id || null, startedAt: Date.now(),
       log: last ? loadCodexHistory(last.file).slice(-MAX_LOG) : [], context: null, pending: new Map(),
+      kit: kit || null,
     };
+    if (last) { s.file = last.file; this.codexRead(s); }
     this.sessions.set(projectId, s);
     this.broadcast(projectId, { t: 'reset', info: this.info(projectId), log: s.log });
     this.status(s);
@@ -487,8 +514,10 @@ export class ChatManager {
     delete env.Path;
     for (const k of SESSION_VARS) delete env[k];
     let ended = false, lastError = '';
+    // Claude gets the project's IP kit as a plugin; Codex is told where it is when its chat begins
+    const kitNote = !s.sessionId && s.kit ? `${codexKitNote(s.kit)}\n\n` : '';
     s.proc = runCodexTurn({
-      cwd: s.cwd, env, threadId: s.sessionId, model: s.model, effort: s.effort, permissionMode: s.permissionMode, images, prompt: body || 'See the attached image.',
+      cwd: s.cwd, env, threadId: s.sessionId, model: s.model, effort: s.effort, permissionMode: s.permissionMode, images, prompt: kitNote + (body || 'See the attached image.'),
       onEvent: (e) => {
         if (s.dead) return;
         if (e.type === 'thread.started' && e.thread_id) { s.sessionId = e.thread_id; this.status(s); return; }
@@ -519,6 +548,7 @@ export class ChatManager {
             : err.trim().split('\n').slice(-6).join('\n') || `Codex exited (code ${code}). Is the Codex CLI installed? Run "codex" once in a terminal.` });
         }
         s.interrupted = false;
+        this.codexRead(s);
         this.status(s);
         if (ended) this.notice(s, 'done');
       },

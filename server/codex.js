@@ -54,6 +54,85 @@ export function fetchCodexModels() {
   });
 }
 
+// Codex's own session files: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl, the newest first
+// (`limit` of them, from the newest days).
+function sessionFiles(limit = 8) {
+  const root = path.join(codexHome(), 'sessions');
+  const out = [];
+  const names = (d) => { try { return fs.readdirSync(d).sort().reverse(); } catch { return []; } };
+  for (const y of names(root)) for (const m of names(path.join(root, y))) for (const d of names(path.join(root, y, m))) {
+    for (const f of names(path.join(root, y, m, d))) if (f.endsWith('.jsonl')) out.push(path.join(root, y, m, d, f));
+    if (out.length >= limit) return out;
+  }
+  return out;
+}
+
+// the file of one thread (its id ends the file name)
+export function codexSessionFile(threadId) {
+  if (!threadId) return null;
+  return sessionFiles(400).find((f) => f.endsWith(`${threadId}.jsonl`)) || null;
+}
+
+// What Codex last noted in a session file: usage limits and how long the chat is. Codex writes a token_count event
+// after each model call: { info: { last_token_usage, model_context_window }, rate_limits: { primary, secondary, plan_type, … } }.
+export function codexUsage(file) {
+  let text = '';
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size, n = Math.min(size, 512 * 1024);
+      const b = Buffer.alloc(n);
+      fs.readSync(fd, b, 0, n, size - n);
+      text = b.toString('utf8');
+    } finally { fs.closeSync(fd); }
+  } catch { return null; }
+  const lines = text.split('\n');
+  let limits = null, context = null, contextWindow = null;
+  for (let i = lines.length - 1; i >= 0 && !(limits && context); i--) {
+    if (!lines[i].includes('"token_count"')) continue;
+    let p; try { p = JSON.parse(lines[i]).payload; } catch { continue; }
+    if (p?.type !== 'token_count') continue;
+    if (!limits && p.rate_limits) limits = codexLimits(p.rate_limits);
+    const last = p.info?.last_token_usage;
+    if (!context && last) { context = (last.input_tokens || 0) + (last.output_tokens || 0); contextWindow = p.info.model_context_window || null; }
+  }
+  return limits || context ? { limits, context, contextWindow } : null;
+}
+
+// Codex's limits in the shape the chat footer shows for Claude (chats.js rate_limit_event): windows by length
+// (5 hours = the session, a week), used share 0–1, reset time in seconds; "rejected" once one is reached.
+export function codexLimits(rl, at = Date.now()) {
+  if (!rl) return null;
+  const windows = {};
+  for (const w of [rl.primary, rl.secondary]) {
+    if (!w || w.used_percent == null) continue;
+    const key = w.window_minutes === 300 ? 'five_hour' : w.window_minutes === 10080 ? 'seven_day' : `w${w.window_minutes || 0}m`;
+    windows[key] = { utilization: Math.max(0, Number(w.used_percent) || 0) / 100, resetsAt: w.resets_at || null, minutes: w.window_minutes || null };
+  }
+  if (!Object.keys(windows).length) return null;
+  const reached = rl.rate_limit_reached_type || null;
+  const full = Object.entries(windows).find(([, v]) => v.utilization >= 1);
+  const near = Object.entries(windows).find(([, v]) => v.utilization >= 0.9); // an early warning, as Claude Code gives
+  const which = full || near;
+  return {
+    unifiedWindows: windows, plan: rl.plan_type || null, at, codex: true,
+    status: reached || full ? 'rejected' : near ? 'allowed_warning' : null,
+    rateLimitType: which?.[0] || null, resetsAt: which?.[1].resetsAt || null,
+  };
+}
+
+// The account's limits as Codex last saw them (its newest session file that has them), for the footer before a turn.
+export function codexLatestLimits() {
+  let best = null;
+  for (const f of sessionFiles(6)) {
+    let mt = 0; try { mt = fs.statSync(f).mtimeMs; } catch { continue; }
+    if (best && mt <= best.mt) continue;
+    const u = codexUsage(f);
+    if (u?.limits) best = { mt, limits: { ...u.limits, at: mt } };
+  }
+  return best?.limits || null;
+}
+
 // Saved Codex sessions for this folder, newest first: { id, file }.
 export function codexSessions(cwd, limit = 50) {
   const root = path.join(codexHome(), 'sessions');

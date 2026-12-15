@@ -10,7 +10,7 @@ import { uid, timecode, findSequence, clamp, sequenceDuration } from '../core/mo
 import { projectFileUrl, post, get } from '../core/api.js';
 import { openDialog, openMenu, notify, overlays } from '../core/notify.js';
 import { ExportDialog, confirmDialog } from './dialogs.js';
-import { sendToClaude, useClaudeBusy } from './ClaudePanel.js';
+import { sendToClaude, useClaudeBusy, useAgentName } from './ClaudePanel.js';
 import { GuidesOverlay, GuideButtons } from './Guides.js';
 import { Viewer } from './Viewer.js';
 import { audioGraph, applyMute } from '../core/playback.js';
@@ -510,6 +510,7 @@ function ReviewStage({ tab, version, versions, reviews, doc }) {
   const seqName = findSequence(doc, version.sequence)?.name || version.sequenceName || 'the sequence';
   // this sequence's chat (its linked one, else the open chat)
   const claudeBusy = useClaudeBusy(tab, version.sequence || null);
+  const who = useAgentName(tab);
   const handoff = async () => {
     if (!open.length) { notify('No open comments on this version'); return; }
     if (await sendToClaude(tab, `I left ${open.length} review comment${open.length > 1 ? 's' : ''} on "${seqName}" ${version.name}${version.sourceName ? ` (${version.file})` : ''} in Jimmy. Run \`vedit comments --open --version ${version.id}\` to read them (times are seconds in the sequence; some have drawings described as shapes on the frame, and some have reference images or links — open those to see what I mean). Work through them ONE AT A TIME, in timecode order: for each comment, make the fix in project.json, check it with \`vedit frame <t>\`, then immediately run \`vedit reply <commentId> "what you changed" --resolve\` before moving to the next one (each reply is one short line, no paragraphs). ${live ? 'This is a timeline round: there is no video, I review on the timeline itself, so do NOT render. When every comment is resolved, just tell me.' : 'When every comment is resolved, run \`vedit render\` once so I can review the new version.'}`, version.sequence || null)) setStatus('changes');
@@ -560,8 +561,8 @@ function ReviewStage({ tab, version, versions, reviews, doc }) {
         <${Select} class="select-sm status-select ${STATUS[version.status]?.cls}" value=${version.status} onChange=${setStatus}
           options=${Object.entries(STATUS).map(([k, s]) => ({ value: k, label: s.label }))} />
         ${liveNow ? html`<${AutoFixSwitch} tab=${tab} seqId=${version.sequence} />` : null}
-        ${liveNow ? html`<${Button} kind="claude" icon="sparkle" title=${claudeBusy ? 'Claude is working: this is enabled when it finishes (or press Stop in the chat)' : !waiting && !again ? 'Nothing to send: every comment here is resolved, being fixed, or has a question from Claude for you' : `Send this sequence's comments waiting for Claude now, without waiting for ${BATCH}${again ? ` (with ${again} that Claude didn't get to last time)` : ''}`} disabled=${!(waiting + again) || claudeBusy} onClick=${() => sendNow(tab.projectId, version.sequence)}>Send ${waiting + again || ''} to Claude</${Button}>`
-          : html`<${Button} kind="claude" icon="sparkle" title=${claudeBusy ? 'Claude is working: this is enabled when it finishes (or press Stop in the chat)' : "Type these notes into this project's Claude session"} disabled=${claudeBusy} onClick=${handoff}>Send ${open.length || ''} to Claude</${Button}>`}
+        ${liveNow ? html`<${Button} kind="claude" icon="sparkle" title=${claudeBusy ? `${who} is working: this is enabled when it finishes (or press Stop in the chat)` : !waiting && !again ? `Nothing to send: every comment here is resolved, being fixed, or has a question from ${who} for you` : `Send this sequence's comments waiting for ${who} now, without waiting for ${BATCH}${again ? ` (with ${again} that ${who} didn't get to last time)` : ''}`} disabled=${!(waiting + again) || claudeBusy} onClick=${() => sendNow(tab.projectId, version.sequence)}>Send ${waiting + again || ''} to ${who}</${Button}>`
+          : html`<${Button} kind="claude" icon="sparkle" title=${claudeBusy ? `${who} is working: this is enabled when it finishes (or press Stop in the chat)` : `Type these notes into this project's ${who} chat`} disabled=${claudeBusy} onClick=${handoff}>Send ${open.length || ''} to ${who}</${Button}>`}
       </header>
       <div class="review-stage ${compare ? `is-compare is-${compareMode}` : ''} ${rulersOn && !compare ? 'has-rulers' : ''}" ref=${stageRef}>
         <div class="rv-video-wrap">
@@ -725,6 +726,7 @@ function CommentsPanel({ tab, version, comments, fps, t, active, onPick, onAdd, 
   const liveTimeline = useStore(tab.store, (s) => liveRounds(s.reviews).some((v) => v.id === version.id));
   const autoOn = useStore(autoFixStore(tab.projectId), (s) => s.on);
   const claudeBusy = useClaudeBusy(tab, version.sequence || null);
+  const who = useAgentName(tab);
   const onAskOne = (c) => sendToClaude(tab, `Fix just this one review comment in Jimmy: ${c.id} on version ${version.name} at ${c.t}s ("${c.text.replace(/\s+/g, ' ')}"). Run \`vedit comments --open --version ${version.id}\` for its details, drawing and any reference images/links, make the fix in project.json, check it with \`vedit frame ${c.t}\`, then \`vedit reply ${c.id} "what you changed" --resolve\` (one short line). ${isRound(version) ? 'This is the live timeline: do NOT render or export.' : "Don't render yet."}`, version.sequence || null);
   return html`<aside class="panel comments">
     <header class="panel-head">
@@ -780,11 +782,12 @@ function CommentsPanel({ tab, version, comments, fps, t, active, onPick, onAdd, 
 // Auto-fix switch for the live Timeline: on, comments go to Claude by themselves (see autofix.js).
 // (each sequence on its own: its comments go to its own chat, never mixed with another sequence's)
 function AutoFixSwitch({ tab, seqId }) {
+  const who = useAgentName(tab);
   const on = useStore(autoFixStore(tab.projectId), (s) => s.on);
   const st = useStore(autoFixStore(tab.projectId), (s) => s.bySeq?.[seqId]) || {};
-  const label = !on ? 'Auto-fix off' : st.phase === 'fixing' ? 'Claude is fixing…' : st.phase === 'compacting' ? 'Compacting Claude…' : st.phase === 'waiting' || st.phase === 'paused' || st.phase === 'collecting' ? `Auto-fix · ${st.note}` : 'Auto-fix on';
+  const label = !on ? 'Auto-fix off' : st.phase === 'fixing' ? `${who} is fixing…` : st.phase === 'compacting' ? `Compacting ${who}…` : st.phase === 'waiting' || st.phase === 'paused' || st.phase === 'collecting' ? `Auto-fix · ${st.note}` : 'Auto-fix on';
   return html`<button class="chip autofix ${on ? 'is-on' : ''} ${st.phase === 'paused' ? 'is-paused' : ''}"
-      title=${on ? `Every ${BATCH} comments on this sequence go to its chat together, 10 seconds after the last one. Fewer than ${BATCH}? Press Send to Claude. Click to turn off.` : `Turn on: every ${BATCH} comments go to Claude by themselves`}
+      title=${on ? `Every ${BATCH} comments on this sequence go to its chat together, 10 seconds after the last one. Fewer than ${BATCH}? Press Send to ${who}. Click to turn off.` : `Turn on: every ${BATCH} comments go to ${who} by themselves`}
       onClick=${() => setAutoFix(tab.projectId, !on)}>
     ${on && (st.phase === 'fixing' || st.phase === 'compacting') ? html`<span class="spinner spinner-xs"></span>` : html`<${Icon} name="sparkle" size=${12} />`}${label}
   </button>`;
@@ -806,6 +809,7 @@ function Hl({ text, q }) {
 }
 
 function Comment({ tab, c, fps, active, onPick, onResolve, onReply, onAsk, onEdit, onDelete, onRerun, autoOn, claudeBusy, query = '' }) {
+  const who = useAgentName(tab);
   const [replying, setReplying] = useState(false);
   const [reply, setReply] = useState('');
   const [editing, setEditing] = useState(null); // { text, refs }
@@ -845,8 +849,8 @@ function Comment({ tab, c, fps, active, onPick, onResolve, onReply, onAsk, onEdi
         <input class="input input-sm" placeholder="Reply…" value=${reply} autoFocus onInput=${(e) => setReply(e.target.value)}
           onKeyDown=${(e) => { e.stopPropagation(); if (e.key === 'Enter' && reply.trim()) { onReply(reply.trim()); setReply(''); setReplying(false); } if (e.key === 'Escape') setReplying(false); }} />
       </div>` : html`<button class="link-btn" onClick=${() => setReplying(true)}><${Icon} name="reply" size=${12} /> Reply</button>
-        ${onRerun && c.author !== 'Claude' ? ((c.auto && c.auto.state !== 'working') || c.resolved ? html`<button class="link-btn" disabled=${claudeBusy} title=${claudeBusy ? 'Claude is working: enabled when it finishes' : 'Reopen it and send it to Claude again'} onClick=${onRerun}><${Icon} name="undo" size=${12} /> Re-run</button>` : null)
-          : !c.resolved && c.author !== 'Claude' ? html`<button class="link-btn" disabled=${claudeBusy} title=${claudeBusy ? 'Claude is working: enabled when it finishes' : 'Send only this note to Claude'} onClick=${onAsk}><${Icon} name="sparkle" size=${12} /> Ask Claude</button>` : null}
+        ${onRerun && c.author !== 'Claude' ? ((c.auto && c.auto.state !== 'working') || c.resolved ? html`<button class="link-btn" disabled=${claudeBusy} title=${claudeBusy ? `${who} is working: enabled when it finishes` : `Reopen it and send it to ${who} again`} onClick=${onRerun}><${Icon} name="undo" size=${12} /> Re-run</button>` : null)
+          : !c.resolved && c.author !== 'Claude' ? html`<button class="link-btn" disabled=${claudeBusy} title=${claudeBusy ? `${who} is working: enabled when it finishes` : `Send only this note to ${who}`} onClick=${onAsk}><${Icon} name="sparkle" size=${12} /> Ask ${who}</button>` : null}
         ${c.author !== 'Claude' && !editing ? html`<button class="link-btn" onClick=${() => setEditing({ text: c.text, refs: c.refs || [] })}><${Icon} name="edit" size=${12} /> Edit</button>` : null}
         ${c.author !== 'Claude' ? html`<button class="link-btn danger" onClick=${onDelete}><${Icon} name="trash" size=${12} /> Delete</button>` : null}`}
     </div>

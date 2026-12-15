@@ -14,7 +14,7 @@ import { Viewer } from './Viewer.js';
 import { Timeline, handleTimelineKey } from './Timeline.js';
 import { Inspector } from './Inspector.js';
 import { GraphEditor } from './GraphEditor.js';
-import { ClaudePanel, disposeTerminal, sendToClaude } from './ClaudePanel.js';
+import { ClaudePanel, disposeTerminal, sendToClaude, agentName } from './ClaudePanel.js';
 import { ReviewMode } from './Review.js';
 import { ExportDialog, SettingsDialog, GpuAskDialog, confirmDialog } from './dialogs.js';
 import { openShortcuts } from './shortcuts.js';
@@ -360,7 +360,7 @@ function Workspace({ tab }) {
         <${Icon} name="alert" size=${15} />
         <span><b>project.json can't be read</b> — ${projectError}. Editing is paused so nothing gets overwritten.</span>
         <div class="spacer"></div>
-        <${Button} kind="claude" icon="sparkle" onClick=${() => sendToClaude(tab, `project.json in this folder has a JSON syntax error (${projectError}). Please fix it so Jimmy can load it again.`)}>Ask Claude to fix</${Button}>
+        <${Button} kind="claude" icon="sparkle" onClick=${() => sendToClaude(tab, `project.json in this folder has a JSON syntax error (${projectError}). Please fix it so Jimmy can load it again.`)}>Ask ${agentName(tab)} to fix</${Button}>
         <${Button} kind="ghost" onClick=${() => tab.restoreLastGood()} title="Overwrite project.json with the last version the editor loaded">Restore last good version</${Button}>
       </div>` : null}
       ${mode === 'review' ? html`<${ReviewMode} tab=${tab} />` : mode === 'motion' ? html`<${MotionMode} tab=${tab} />` : mode === 'browser' ? html`<${BrowserMode} />` : html`<${EditMode} tab=${tab} />`}

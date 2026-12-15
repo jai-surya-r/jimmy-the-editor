@@ -5,7 +5,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { useStore, createStore, loadPref, savePref } from '../core/store.js';
-import { ClaudeChat, chatSession, startChat, sendChatPrompt, disposeChat } from './ClaudeChat.js';
+import { ClaudeChat, chatSession, startChat, sendChatPrompt, disposeChat, agentName, useAgentName } from './ClaudeChat.js';
+export { agentName, useAgentName };
 import { app } from '../core/app.js';
 import { get, post } from '../core/api.js';
 import { notify } from '../core/notify.js';
@@ -126,6 +127,7 @@ export function useClaudeBusy(tab, seqId) {
 // default the one the editor is on), in the background, else to the chat shown in the panel (or the terminal
 // view, when Claude runs there). Returns false if it wasn't sent.
 export async function sendToClaude(tab, text, seqId) {
+  const who = agentName(tab);
   const seq = seqId !== undefined ? seqId : currentSeqId(tab);
   const sid = chatFor(tab, seq);
   const shown = chatSession(tab.projectId).store.get().info;
@@ -155,16 +157,16 @@ export async function sendToClaude(tab, text, seqId) {
     const t = await get(`/api/p/${tab.projectId}/terminal`).catch(() => ({ chats: 0 }));
     if (t.running && t.mode !== 'shell') {
       tab.store.set({ terminal: t });
-      try { await post(`/api/p/${tab.projectId}/terminal/send`, { text }); notify('Sent to Claude', 'claude'); } catch (err) { notify(err.message, 'error'); }
+      try { await post(`/api/p/${tab.projectId}/terminal/send`, { text }); notify(`Sent to ${who}`, 'claude'); } catch (err) { notify(err.message, 'error'); }
       return;
     }
     setView('chat');
   }
   const info = chatSession(tab.projectId).store.get().info;
-  if (info?.busy || info?.compacting) { notify('Claude is still working: wait for it to finish, or press Stop', 'error'); return false; }
+  if (info?.busy || info?.compacting) { notify(`${who} is still working: wait for it to finish, or press Stop`, 'error'); return false; }
   try {
     await sendChatPrompt(tab.projectId, text);
-    notify('Sent to Claude', 'claude');
+    notify(`Sent to ${who}`, 'claude');
     return true;
   } catch (err) {
     notify(err.message, 'error');
@@ -299,15 +301,18 @@ function LinkedChats({ tab, shownSid, onOpen, onNew }) {
   // sequences whose chat is on another computer (a shared project): a new chat each, started on click or by their next message
   const news = fresh.filter((k) => !links[k]).map((k) => doc && findSequence(doc, k)).filter(Boolean);
   if (!rows.length && !news.length) return null;
+  // the × on a chip unlinks it (as the sequence's menu and "No sequence" in the picker do)
+  const unlinkX = (seq, title) => html`<span class="claude-linked-x" role="button" title=${title}
+    onClick=${(e) => { e.stopPropagation(); linkChat(tab, seq.id, null).then((ok) => ok && notify(`"${seq.name}" is no longer linked to a chat`, 'info')); }}><${Icon} name="x" size=${10} /></span>`;
   return html`<div class="claude-linked">${news.map((seq) => html`<button key=${`new-${seq.id}`} class="claude-linked-chip is-fresh"
       title=${`${seq.name}: its chat is on another computer. A new chat starts here with its next message, or click to start it now`}
-      onClick=${() => onNew(seq.id)}><i class="claude-linked-dot"></i>${seq.name}</button>`)}${rows.map(({ seq, sid }) => {
+      onClick=${() => onNew(seq.id)}><i class="claude-linked-dot"></i>${seq.name}${unlinkX(seq, 'Unlink: no chat is started for this sequence here, and its messages and review comments go to the chat you have open')}</button>`)}${rows.map(({ seq, sid }) => {
     const shown = sid === shownSid;
     const st = shown ? { live: true, busy: !!(shownInfo?.busy || shownInfo?.compacting), waiting: false } : liveState(tab, sid);
     const what = st.waiting ? 'needs your answer' : st.busy ? 'working' : st.live ? 'ready' : 'not started yet (starts with its next message)';
     return html`<button key=${sid} class=${`claude-linked-chip ${shown ? 'is-on' : ''} ${st.busy ? 'is-busy' : ''} ${st.waiting ? 'is-ask' : ''}`}
       title=${`${seq.name}: ${what}${shown ? ' · shown' : ' · click to show'}`} onClick=${() => !shown && onOpen(sid)}>
-      <i class="claude-linked-dot"></i>${seq.name}</button>`;
+      <i class="claude-linked-dot"></i>${seq.name}${unlinkX(seq, "Unlink this chat from the sequence: the sequence's messages and review comments then go to the chat you have open. The chat stays in the chat list")}</button>`;
   })}</div>`;
 }
 

@@ -73,6 +73,12 @@ export const PERMISSION_MODES = [
 
 const sessions = new Map();
 
+// The agent the project's chat goes to (the chat shown, else the one the project is set to), for labels such as
+// "Send to Codex". useAgentName redraws when it changes.
+const nameOf = (info) => (info?.agent === 'codex' ? 'Codex' : 'Claude');
+export const agentName = (tab) => nameOf(chatSession(tab.projectId).store.get().info);
+export const useAgentName = (tab) => useStore(chatSession(tab.projectId).store, (s) => nameOf(s.info));
+
 export function chatSession(projectId) {
   let s = sessions.get(projectId);
   if (s) return s;
@@ -362,6 +368,8 @@ function BackgroundTask({ task, onStop }) {
 
 // the account's usage windows (from Claude Code's rate-limit reports)
 const WINDOW_LABELS = { five_hour: 'Session', seven_day: 'Week', seven_day_opus: 'Week (Opus)', seven_day_sonnet: 'Week (Sonnet)' };
+// a window of another length (Codex names its windows by minutes)
+const windowLabel = (k, v) => WINDOW_LABELS[k] || (v?.minutes ? (v.minutes % 1440 === 0 ? `${v.minutes / 1440}-day` : v.minutes % 60 === 0 ? `${v.minutes / 60}-hour` : `${v.minutes}-min`) : k);
 // The MCP servers this chat has (the same as `claude` in a terminal): connected ones by name, and the ones that
 // failed or need signing in (that happens in a terminal: `claude`, then /mcp).
 function McpLine({ mcp }) {
@@ -466,7 +474,7 @@ function ToolsDialog({ close, pid, info, running, busy }) {
   </${Modal}>`;
 }
 
-export function Limits({ limits }) {
+export function Limits({ limits, who = 'Claude' }) {
   const w = limits?.unifiedWindows;
   if (!w) return null;
   const fmt = (sec) => {
@@ -475,7 +483,7 @@ export function Limits({ limits }) {
     return mins < 24 * 60 ? `resets in ${mins < 60 ? `${mins}m` : `${Math.floor(mins / 60)}h ${mins % 60}m`}` : `resets ${d.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`;
   };
   // Ultra plans have no 5-hour session limit, only the week (a window without a reset time isn't a limit either)
-  const ultra = /ultra/i.test(limits.plan || '');
+  const ultra = !limits.codex && /ultra/i.test(limits.plan || '');
   const shown = Object.entries(w).filter(([k, v]) => !(k === 'five_hour' && (ultra || !v.resetsAt)) && (!v.resetsAt || v.resetsAt * 1000 > Date.now()));
   const short = (sec) => { const mins = Math.max(1, Math.round((sec * 1000 - Date.now()) / 60000)); return mins < 60 ? `${mins}m` : `${Math.floor(mins / 60)}h ${mins % 60}m`; };
   // Claude Code reports "allowed_warning" once a window passes a threshold (75%, 90%…): close to the limit, still
@@ -485,11 +493,11 @@ export function Limits({ limits }) {
   const which = { five_hour: '5-hour session', seven_day: 'weekly', seven_day_opus: 'weekly Opus', seven_day_sonnet: 'weekly Sonnet' }[limits.rateLimitType] || 'usage';
   return html`<div class="cc-limits">${shown.map(([k, v]) => {
     const pct = Math.round((v.utilization || 0) * 100);
-    return html`<div class=${`cc-limit ${pct >= 90 ? 'is-high' : pct >= 70 ? 'is-mid' : ''}`} title=${`${WINDOW_LABELS[k] || k}: ${pct}% used, ${fmt(v.resetsAt)}`}>
-      <span>${WINDOW_LABELS[k] || k}</span><span class="cc-limit-bar"><i style=${{ width: `${Math.min(100, pct)}%` }}></i></span><span>${pct}%</span>
+    return html`<div class=${`cc-limit ${pct >= 90 ? 'is-high' : pct >= 70 ? 'is-mid' : ''}`} title=${`${who}${limits.plan ? ` (${limits.plan})` : ''} · ${windowLabel(k, v)}: ${pct}% used, ${fmt(v.resetsAt)}`}>
+      <span>${windowLabel(k, v)}</span><span class="cc-limit-bar"><i style=${{ width: `${Math.min(100, pct)}%` }}></i></span><span>${pct}%</span>
       ${k === 'five_hour' && v.resetsAt ? html`<span class="cc-limit-reset">resets in ${short(v.resetsAt)}</span>` : null}</div>`;
   })}${hit ? html`<div class="cc-limit is-high">${which[0].toUpperCase()}${which.slice(1)} limit reached · ${fmt(limits.resetsAt)}</div>`
-    : near ? html`<div class="cc-limit is-mid" title=${`Close to the ${which} limit: Claude keeps working, this is an early warning. ${fmt(limits.resetsAt)}`}>Near limit${limits.resetsAt ? ` · ${fmt(limits.resetsAt)}` : ''}</div>` : null}</div>`;
+    : near ? html`<div class="cc-limit is-mid" title=${`Close to the ${which} limit: ${who} keeps working, this is an early warning. ${fmt(limits.resetsAt)}`}>Near limit${limits.resetsAt ? ` · ${fmt(limits.resetsAt)}` : ''}</div>` : null}</div>`;
 }
 
 // How long the conversation is. Claude re-reads all of it on every step, so a long chat uses the
@@ -499,14 +507,16 @@ export function Limits({ limits }) {
 // Auto compact, under the message box, does it by itself right after the reply that passes it). The bar is scaled
 // to CONTEXT_HIGH.
 const COLD_WARN = 150000, WARM_WARN = 150000, CONTEXT_HIGH = 700000;
-export function Context({ info, busy, running, onCompact, onNew }) {
+export function Context({ info, busy, running, onCompact, onNew, who = 'Claude' }) {
+  const codex = info?.agent === 'codex';
   // the cache countdown moves on its own: redraw every 30 s
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 30000); return () => clearInterval(t); }, []);
   const n = info?.context;
   if (!n) return null;
   const win = info.contextWindow ? ` of ${tokens(info.contextWindow)}` : '';
-  const tip = `This chat is ${tokens(n)} tokens long${win}. Claude re-reads the whole chat on every step, so each step now uses about that much of your usage limit. Compact replaces the chat with a short summary; New chat starts fresh.`;
+  const tip = codex ? `This chat is ${tokens(n)} tokens long${win}. Codex re-reads the whole chat on every step, so each step now uses about that much of your usage limit; Codex compacts it by itself when it gets close to the limit. New chat starts fresh.`
+    : `This chat is ${tokens(n)} tokens long${win}. Claude re-reads the whole chat on every step, so each step now uses about that much of your usage limit. Compact replaces the chat with a short summary; New chat starts fresh.`;
   // Cache: after each step the API keeps the chat cached for a while (1 hour for Claude Code), and re-reading a
   // cached chat costs about a tenth. Once that runs out, the next message sends the whole chat again at full price.
   const ttl = info.cacheTtl || 3600e3;
@@ -516,15 +526,15 @@ export function Context({ info, busy, running, onCompact, onNew }) {
   const cacheTip = warm
     ? `Cache warm: Claude re-reads this chat at about a tenth of the normal cost. It stays warm for ${Math.round(ttl / 60000)} min after each step${busy ? '' : ` (about ${mins} min left)`}.`
     : `Cache cold: it's been over ${Math.round(ttl / 60000)} min since the last step, so your next message sends the whole chat (about ${tokens(n)} tokens) again at full price. Compact or start a new chat if you're moving on to something else.`;
-  const cold = !warm && info.lastCallAt && n >= COLD_WARN;
+  const cold = !codex && !warm && info.lastCallAt && n >= COLD_WARN;
   const level = n >= CONTEXT_HIGH ? 'is-high' : n >= (warm ? WARM_WARN : COLD_WARN) ? 'is-mid' : '';
   const actions = html`
-      <button class="link-btn" disabled=${busy || !running} title=${!running ? 'The chat has ended: start a new one' : busy ? 'Wait for Claude to finish, or press Esc' : 'Replace the chat with a short summary and keep going'} onClick=${onCompact}>Compact</button>
+      ${codex ? null : html`<button class="link-btn" disabled=${busy || !running} title=${!running ? 'The chat has ended: start a new one' : busy ? `Wait for ${who} to finish, or press Esc` : 'Replace the chat with a short summary and keep going'} onClick=${onCompact}>Compact</button>`}
       <button class="link-btn" title="Start a fresh chat for the next task" onClick=${onNew}>New chat</button>`;
   return html`<div class="cc-limits cc-context">
     <div class=${`cc-limit ${level}`} title=${tip}>
       <span>Chat size</span><span class="cc-limit-bar"><i style=${{ width: `${Math.min(100, (n / CONTEXT_HIGH) * 100)}%` }}></i></span><span>${tokens(n)}</span></div>
-    ${info.lastCallAt || busy ? html`<div class=${`cc-limit cc-cache ${warm ? 'is-warm' : 'is-cold'}`} title=${cacheTip}>
+    ${!codex && (info.lastCallAt || busy) ? html`<div class=${`cc-limit cc-cache ${warm ? 'is-warm' : 'is-cold'}`} title=${cacheTip}>
       <i class="cc-cache-dot"></i><span>${warm ? `Cache warm${busy ? '' : ` · ${mins < 60 ? `${mins}m` : '1h'} left`}` : 'Cache cold'}</span></div>` : null}
     ${cold ? html`<div class="cc-context-msg" title=${cacheTip}>Next message re-sends all ${tokens(n)} at full price.${actions}</div>`
       : level ? html`<div class="cc-context-msg" title=${tip}>${level === 'is-high' ? 'Very long chat: every step is expensive.' : 'Long chat: steps are getting expensive.'}${actions}</div>` : null}
@@ -998,8 +1008,8 @@ Output: ${u.output.toLocaleString()} (Claude's writing and thinking)`;
       </div>
       <div class="cc-foot">
         <div class="cc-foot-main">
-          <${Context} info=${info} busy=${busy} running=${running} onNew=${onNew} onCompact=${() => { stick.current = true; wsSend(s, { t: 'send', text: '/compact' }); }} />
-          <${Limits} limits=${info.limits} />
+          <${Context} info=${info} who=${who} busy=${busy} running=${running} onNew=${onNew} onCompact=${() => { stick.current = true; wsSend(s, { t: 'send', text: '/compact' }); }} />
+          <${Limits} limits=${info.limits} who=${who} />
           <${McpLine} mcp=${info.mcp} />
         </div>
         <div class="cc-foot-side">

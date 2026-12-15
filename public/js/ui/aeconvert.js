@@ -92,7 +92,7 @@ export async function askConvertToAE(tab, ids) {
   try { info = await get(`/api/p/${tab.projectId}/ae-folder`); } catch { /* defaults */ }
   const folder = info.rel || '5_Projects/3_After_Effects';
   const ae = info.app || app.get().server?.afterEffects || 'After Effects';
-  const { sendToClaude } = await import('./ClaudePanel.js');
+  const { sendToClaude, agentName } = await import('./ClaudePanel.js');
   const prompt = info.live ? aeLivePrompt(tab, clips, folder) : aePrompt(tab, clips, folder, ae);
-  if (await sendToClaude(tab, prompt, tab.seq.id)) notify(`Claude is ${info.live ? 'building' : 'converting'} ${clips.length > 1 ? `${clips.length} motion graphics` : 'the motion graphic'} in After Effects (${folder})`, 'claude');
+  if (await sendToClaude(tab, prompt, tab.seq.id)) notify(`${agentName(tab)} is ${info.live ? 'building' : 'converting'} ${clips.length > 1 ? `${clips.length} motion graphics` : 'the motion graphic'} in After Effects (${folder})`, 'claude');
 }

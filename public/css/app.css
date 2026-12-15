@@ -1446,6 +1446,9 @@ span.mo-twirl { cursor: inherit; }
 .claude-linked-chip.is-ask .claude-linked-dot { background: #f5c451; }
 /* a sequence whose chat is on another computer: a new chat starts here */
 .claude-linked-chip.is-fresh { border-style: dashed; }
+.claude-linked-x { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; margin-right: -5px; border-radius: 50%; opacity: 0.45; cursor: pointer; flex-shrink: 0; }
+.claude-linked-chip:hover .claude-linked-x { opacity: 0.8; }
+.claude-linked-x:hover { opacity: 1 !important; background: var(--line-2); }
 .claude-linked-chip.is-fresh .claude-linked-dot { background: transparent; box-shadow: inset 0 0 0 1px var(--text-3); }
 
 .versions-list { gap: 6px; }

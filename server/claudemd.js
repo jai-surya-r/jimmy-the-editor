@@ -6,7 +6,8 @@ import { layoutFor } from './layout.js';
 const START = '<!-- claude-edit:start -->';
 const END = '<!-- claude-edit:end -->';
 
-export function managedBlock(dir) {
+// agent 'codex': AGENTS.md, with a section on Codex's own tools (the rest names Claude Code's)
+export function managedBlock(dir, agent = 'claude') {
   const L = layoutFor(dir);
   const rel = (p) => toPosix(path.relative(dir, p));
   const ui = L.template ? rel(path.join(L.files, 'ui.json')) : '.claude-edit/ui.json';
@@ -177,12 +178,27 @@ far more of their usage limit than a short one.
   \`vedit reply <id> "what changed, in one short line" --resolve\` → \`vedit render\` to publish a new version.
   Exception: a **timeline round** (\`vedit comments\` says so) has no video: the user reviews the live timeline, so
   check each fix with \`vedit frame <t>\` and never render afterwards; just say when every comment is resolved.
-${END}`;
+${agent === 'codex' ? CODEX_NOTES : ''}${END}`;
 }
+
+// What Codex needs on top: this file was written for Claude Code, whose tool names it uses. Codex took long routes
+// (contact sheets made with ffmpeg from the editor's own folders, scripts that rewrite project.json) where vedit does it directly.
+const CODEX_NOTES = `
+## You are Codex in Jimmy
+This file names Claude Code's tools. Yours: **Read the PNG** = open it with your image viewer (view_image);
+**Edit** = apply_patch with small hunks; **Write** = a new file only; WebSearch/WebFetch = your web search.
+- Take the direct route: \`vedit\` does it already. Frames: \`vedit frame <t…>\` (several times in one call), then view the
+  PNGs. Never build frames or contact sheets yourself from the editor's folders (its data folder, \`.claude-edit/\`, caches).
+- Timeline facts: \`vedit status\` (\`--seq <id>\`) before writing scripts that parse project.json; words and timing:
+  \`vedit transcript <media id>\` before cutting audio out to listen.
+- Change project.json with apply_patch on the few lines that change, right after re-reading them. Don't write scripts that
+  rewrite the file: the user and the editor change it at the same time.
+- \`vedit link\` is for Claude's chats; you don't need it. Everything else in this file applies to you.
+`;
 
 export async function ensureClaudeMd(dir, name = 'CLAUDE.md') {
   const file = path.join(dir, name);
-  const block = managedBlock(dir);
+  const block = managedBlock(dir, name === 'AGENTS.md' ? 'codex' : 'claude');
   let text = '';
   try { text = fs.readFileSync(file, 'utf8'); } catch { /* new */ }
   let next;

@@ -5,7 +5,7 @@
 import { html, Modal, Button, Select, Toggle } from './common.js';
 import { useState } from 'preact/hooks';
 import { findSequence } from '../core/model.js';
-import { sendToClaude } from './ClaudePanel.js';
+import { sendToClaude, agentName } from './ClaudePanel.js';
 import { openDialog, notify } from '../core/notify.js';
 
 export const FRAMES = [
@@ -59,11 +59,11 @@ export function ReframeDialog({ close, tab, seqId }) {
   const go = async () => {
     const text = reframePrompt(seq, { width: w, height: h, name: shownName.trim() || `${seq.name} ${tag}`, keep, extra, follow, zoom, relayout });
     close(text);
-    if (await sendToClaude(tab, text, seq.id)) notify(`Claude is reframing "${seq.name}" for ${w}×${h}. The copy appears in the bin`, 'claude');
+    if (await sendToClaude(tab, text, seq.id)) notify(`${agentName(tab)} is reframing "${seq.name}" for ${w}×${h}. The copy appears in the bin`, 'claude');
   };
   if (!seq) return null;
   return html`<${Modal} title="Reframe with Claude" onClose=${() => close(null)} width=${520}
-    footer=${html`<div class="spacer"></div><${Button} onClick=${() => close(null)}>Cancel</${Button}><${Button} kind="claude" icon="sparkle" disabled=${!valid} onClick=${go}>Send to Claude</${Button}>`}>
+    footer=${html`<div class="spacer"></div><${Button} onClick=${() => close(null)}>Cancel</${Button}><${Button} kind="claude" icon="sparkle" disabled=${!valid} onClick=${go}>Send to ${agentName(tab)}</${Button}>`}>
     <div class="form">
       <div class="muted">"${seq.name}" is ${seq.width}×${seq.height}. Claude makes a copy at the new size and frames every shot by looking at it; the original stays as it is.</div>
       <label class="field"><span>New frame</span><${Select} value=${frame} onChange=${setFrame} options=${FRAMES.map((f) => ({ value: f.value, label: f.label }))} /></label>

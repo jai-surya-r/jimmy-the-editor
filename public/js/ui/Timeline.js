@@ -20,6 +20,7 @@ import { clipboard } from '../core/app.js';
 import { uploadFile, post } from '../core/api.js';
 import { promptText, NewSequenceDialog, confirmDialog } from './dialogs.js';
 import { chatMenuItems } from './chatlinks.js';
+import { agentName } from './ClaudeChat.js';
 import { keymap, shortcutLabel } from './keymap.js';
 import { toolCursor } from './cursors.js';
 import { openReframe } from './reframe.js';
@@ -1232,8 +1233,8 @@ export function clipMenu(tab, clip) {
     ...(() => {
       // motion graphics: Claude rebuilds the selected ones (or this one) as an After Effects project
       const mg = hasAfterEffects() ? motionClips(tab, ids.has(clip.id) ? ids : new Set([clip.id])) : [];
-      return mg.length ? [{ label: `Ask Claude: convert ${mg.length > 1 ? `${mg.length} graphics` : ''} to AE project`.replace('  ', ' '), icon: 'sparkle',
-        title: 'Claude rebuilds them as After Effects comps (layers and keyframes) and saves the .aep in the project\'s After Effects folder',
+      return mg.length ? [{ label: `Ask ${agentName(tab)}: convert ${mg.length > 1 ? `${mg.length} graphics` : ''} to AE project`.replace('  ', ' '), icon: 'sparkle',
+        title: `${agentName(tab)} rebuilds them as After Effects comps (layers and keyframes) and saves the .aep in the project's After Effects folder`,
         action: () => askConvertToAE(tab, new Set(mg.map((c) => c.id))) }] : [];
     })(),
     { label: 'Label', items: labelItems(tab, ids, clip) },

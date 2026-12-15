@@ -12,7 +12,7 @@ import { createStore, loadPref, savePref } from '../core/store.js';
 import { get, post } from '../core/api.js';
 import { app } from '../core/app.js';
 import { findSequence } from '../core/model.js';
-import { chatSession, sendChatPrompt } from './ClaudeChat.js';
+import { chatSession, sendChatPrompt, agentName } from './ClaudeChat.js';
 
 export const BATCH = 5;
 const COOLDOWN_MS = 10000;
@@ -163,8 +163,8 @@ export function startAutoFix(tab) {
       const sid = targetOf(seqId);
       const key = sid || 'shown';
       if (!st.on && !force) { set('off'); continue; }
-      if (!sid && termBusy) { set('paused', 'Claude is running in the terminal: switch to the chat view to auto-fix'); continue; }
-      if (r.cur.has(key) || stateOf(sid).busy) { set('waiting', `${list.length} waiting · ${sid ? 'its chat' : 'Claude'} is busy`); continue; }
+      if (!sid && termBusy) { set('paused', `${agentName(tab)} is running in the terminal: switch to the chat view to auto-fix`); continue; }
+      if (r.cur.has(key) || stateOf(sid).busy) { set('waiting', `${list.length} waiting · ${sid ? 'its chat' : agentName(tab)} is busy`); continue; }
       let batch;
       if (force) batch = list; // the editor pressed Send: everything that's waiting
       else {

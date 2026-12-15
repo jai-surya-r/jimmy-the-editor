@@ -391,7 +391,8 @@ export function createRemote(ctx) {
       if (s.busy || s.compacting || s.afterCompact) return no('Claude is still working on that project: send it again when it finishes');
       if (!chats.sendTo(s, text)) return no('Nothing to send');
       chats.emitLive(id);
-      return { ok: true, result: 'Sent to Claude: it is working on it', state: 'Sent to Claude: working on it' };
+      const who = s.agent === 'codex' ? 'Codex' : 'Claude';
+      return { ok: true, result: `Sent to ${who}: it is working on it`, state: `Sent to ${who}: working on it` };
     }
     if (cmd.type === 'allow' || cmd.type === 'deny' || cmd.type === 'answer') {
       const found = ref.rid && chats.pendingAsk(id, ref.rid);

@@ -9,7 +9,7 @@ import { html, Modal, Button, Toggle, Icon } from './common.js';
 import { useState } from 'preact/hooks';
 import { uid } from '../core/model.js';
 import { isMotion } from './motion.js';
-import { sendToClaude } from './ClaudePanel.js';
+import { sendToClaude, agentName } from './ClaudePanel.js';
 import { openDialog, notify } from '../core/notify.js';
 
 // role id → folder name, in the order folders are listed
@@ -109,10 +109,10 @@ export function OrganiseDialog({ close, tab }) {
   };
   const askClaude = async () => {
     close(null);
-    if (await sendToClaude(tab, tagPrompt(doc, untagged), null)) notify('Claude is tagging the media. Open Organise again when it is done', 'claude');
+    if (await sendToClaude(tab, tagPrompt(doc, untagged), null)) notify(`${agentName(tab)} is tagging the media. Open Organise again when it is done`, 'claude');
   };
   return html`<${Modal} title="Organise the bin" onClose=${() => close(null)} width=${500}
-    footer=${html`${untagged.length ? html`<${Button} icon="sparkle" kind="claude" title="Claude looks at the clips and writes a role and a few tags into the project; Organise then uses them" onClick=${askClaude}>Ask Claude to tag ${untagged.length === doc.media.length ? 'them' : `the ${untagged.length} untagged`}</${Button}>` : null}
+    footer=${html`${untagged.length ? html`<${Button} icon="sparkle" kind="claude" title=${`${agentName(tab)} looks at the clips and writes a role and a few tags into the project; Organise then uses them`} onClick=${askClaude}>Ask ${agentName(tab)} to tag ${untagged.length === doc.media.length ? 'them' : `the ${untagged.length} untagged`}</${Button}>` : null}
       <div class="spacer"></div><${Button} onClick=${() => close(null)}>Cancel</${Button}><${Button} kind="primary" icon="folder" disabled=${!count} onClick=${go}>Organise</${Button}>`}>
     <div class="form">
       ${count ? html`<div class="organise-plan">${plan.map((g) => html`<div class="organise-row">
