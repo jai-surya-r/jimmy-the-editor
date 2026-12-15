@@ -67,10 +67,14 @@ try {
 
   // Codex: its models, its limits, and sending names it and reaches it
   await page.call(() => { const s = document.querySelector('.claude-agent'); s.value = 'codex'; s.dispatchEvent(new Event('change', { bubbles: true })); });
-  const pill = await until(() => page.call(() => /Default/.test(document.querySelector('.cc-pill.is-model')?.textContent || '') && (window.__jimmy.app.get(), true)));
-  ok(pill, 'switched to Codex in the panel');
-  await page.call(() => document.querySelector('.cc-pill.is-model').click());
-  const menu = await until(() => page.call(() => document.querySelector('.cc-model-pop')?.textContent || ''));
+  // (the switch reaches the panel a moment later: the model menu is opened until it is Codex's, closed in between)
+  const menu = await until(() => page.call(() => {
+    const pop = document.querySelector('.cc-model-pop');
+    if (pop && /Your Codex default/.test(pop.textContent)) return pop.textContent;
+    document.querySelector('.cc-pill.is-model')?.click();
+    return '';
+  }), 15000);
+  ok(!!menu, 'switched to Codex in the panel');
   ok(/Fake A/.test(menu) && /Fake B/.test(menu) && !/Opus|Sonnet|Haiku/.test(menu), `the model menu lists Codex's models only (${menu.slice(0, 80)})`);
   await page.call(() => document.querySelector('.cc-pill.is-model').click());
 
