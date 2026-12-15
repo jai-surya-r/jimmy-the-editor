@@ -332,10 +332,11 @@ const focusOnce = (el) => { if (el && !el.dataset.focused) { el.dataset.focused 
 // Chats keep working in the background when another one is opened; the list shows which are still going.
 function ChatHistory({ tab, pid, current, onPick, onClose }) {
   const [list, setList] = useState(null);
+  const [codex, setCodex] = useState(false);
   const [q, setQ] = useState('');
   const [editing, setEditing] = useState(null); // { id, name }
   const live = useStore(tab.store, (s) => s.chatsLive) || [];
-  const load = () => get(`/api/p/${pid}/chats`).then((r) => { setList(r.chats || []); tab.store.set({ chatsLive: r.live || [] }); }).catch(() => setList([]));
+  const load = () => get(`/api/p/${pid}/chats`).then((r) => { setList(r.chats || []); setCodex(r.agent === 'codex'); tab.store.set({ chatsLive: r.live || [] }); }).catch(() => setList([]));
   useEffect(() => { load(); }, [pid]);
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') (editing ? setEditing(null) : onClose()); };
@@ -375,7 +376,7 @@ function ChatHistory({ tab, pid, current, onPick, onClose }) {
             <${IconButton} icon="pen" size=${13} title="Rename this chat" onClick=${(e) => { e.stopPropagation(); setEditing({ id: c.id, name: c.name || '' }); }} />
           </div>`)}
     </div>
-    <div class="cc-hist-note">Chats keep working when you switch to another. Picking one continues it with this project's account.</div>
+    <div class="cc-hist-note">${codex ? 'Codex chats for this project. Picking one continues it where it left off.' : 'Chats keep working when you switch to another. Picking one continues it with this project\'s account.'}</div>
   </div>`;
 }
 

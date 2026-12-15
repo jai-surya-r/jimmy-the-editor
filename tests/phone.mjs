@@ -162,6 +162,18 @@ try {
   ok((await msgs(wAuth)).find((x) => x.id === m.id)?.state === 'Sent to Claude: working on it', '…the message says so');
   const m2 = await until(async () => (await msgs(wAuth)).filter((x) => x.kind === 'chat')[1]);
   ok(m2 && m2.body === 'Hello.', `…and Claude worked on it (${m2?.title} · ${m2?.body})`);
+  const d2 = m2 && (await R(`/api/phone/messages/${m2.id}`, { auth: wAuth }))?.detail;
+  ok(m2 && m2.title === 'Claude finished: Now trim the end' && /\*\*You asked:\*\* Now trim the end/.test(d2 || '') && /\*\*Chat:\*\* hello there/.test(d2 || ''),
+    `…its heading says what this reply was for, the chat's name below (${m2?.title})`);
+  // a compact is housekeeping, not a reply: no message, and the chat's name stays what was first asked
+  const nChat = (await msgs(wAuth)).filter((x) => x.kind === 'chat').length;
+  await api('POST', `/api/p/${pWork}/chat/send`, { text: '/compact' });
+  await until(async () => !(await api('GET', `/api/p/${pWork}/chat`)).busy);
+  await sleep(2500);
+  ok((await msgs(wAuth)).filter((x) => x.kind === 'chat').length === nChat, 'compacting the chat sends no "Claude finished" message');
+  await api('POST', `/api/p/${pWork}/chat/send`, { text: 'one more thing' });
+  const m3 = await until(async () => (await msgs(wAuth)).filter((x) => x.kind === 'chat')[nChat]);
+  ok(m3 && m3.title === 'Claude finished: one more thing' && !/command-name|\/compact/.test(`${m3.title}${(await R(`/api/phone/messages/${m3.id}`, { auth: wAuth }))?.detail}`), `after a compact, no command text in the message (${m3?.title})`);
   c = await settled(wAuth, (await command(wAuth, { type: 'send', pid: pHome, text: 'not yours' })).id);
   ok(c?.status === 'failed' && /another Claude account/.test(c.result), `a project of another account can't be reached through this mailbox (${c?.result})`);
 
@@ -293,7 +305,7 @@ try {
   // messages: short on the list, the whole text when opened
   const chatMsg = (await msgs(wAuth)).filter((x) => x.kind === 'chat').pop();
   const det = chatMsg && await R(`/api/phone/messages/${chatMsg.id}`, { auth: wAuth });
-  ok(chatMsg && chatMsg.cat === 'claude' && chatMsg.more === true && !('detail' in chatMsg) && /\*\*Task:\*\* Hello from Duet/.test(det?.detail || '') && /\*\*Took:\*\*/.test(det.detail), `a finished task: a short line, and the whole story when opened (${(det?.detail || '').replace(/\n+/g, ' | ').slice(0, 120)})`);
+  ok(chatMsg && chatMsg.cat === 'claude' && chatMsg.more === true && !('detail' in chatMsg) && /\*\*You asked:\*\* Hello from Duet/.test(det?.detail || '') && /\*\*Took:\*\*/.test(det.detail), `a finished task: a short line, and the whole story when opened (${(det?.detail || '').replace(/\n+/g, ' | ').slice(0, 120)})`);
   ok((await R(`/api/phone/messages/${chatMsg?.id}`, { auth: hAuth })).status === 404, "…another account's phone can't open it");
 
   // the relay can't be reached: messages wait and go when it can
@@ -394,7 +406,7 @@ try {
   ok(unreadBtns > 0 && await page.until(`document.querySelectorAll(".msg.new [data-act=read]").length === ${unreadBtns - 1}`), 'Mark as read');
   // a finished task: a short line; tapped, the whole reply with what was asked and how long it took
   await page.eval('[...document.querySelectorAll(".msg .title[data-act=open]")].find((e) => /^Claude finished/.test(e.textContent)).click()');
-  ok(await page.until('!!document.querySelector(".detail .prose") && /Task:/.test(document.querySelector(".detail .prose").textContent) && /Took:/.test(document.querySelector(".detail .prose").textContent)'), 'tapping a message shows all of it (the task, the reply, how long it took)');
+  ok(await page.until('!!document.querySelector(".detail .prose") && /You asked:/.test(document.querySelector(".detail .prose").textContent) && /Took:/.test(document.querySelector(".detail .prose").textContent)'), 'tapping a message shows all of it (the task, the reply, how long it took)');
   await page.eval('document.querySelector("[data-act=close]").click()');
   await tab('exports');
   await page.until('!!document.querySelector(".msg [data-act=compose]")');

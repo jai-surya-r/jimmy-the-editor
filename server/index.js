@@ -10,8 +10,8 @@ import { loadConfig, getConfig, updateConfig } from './config.js';
 import { ProjectManager } from './projects.js';
 import { MediaService } from './media.js';
 import { TerminalManager, listClaudeProfiles } from './terminals.js';
-import { projectChats, renameChat, moveChatName, adoptChats } from './chathistory.js';
-import { codexSessions } from './codex.js';
+import { projectChats, renameChat, moveChatName, adoptChats, chatName } from './chathistory.js';
+import { codexSessions, codexChats } from './codex.js';
 import { ChatManager, migrateChatOff } from './chats.js';
 import { chatLinks, freshSequences, linkedSequence, setChatLink, moveChatLink, healChatLinks } from './chatlinks.js';
 import { RenderManager } from './render.js';
@@ -42,6 +42,7 @@ import { detectGpu, gpuInfo, onGpuChange, cleanGpuSettings } from './gpu.js';
 import { testMachine, onMachineChange, machineTesting, machineError, currentTier, TIERS, TIER_SETTINGS, TIER_LIMITS } from './machine.js';
 import { perflog } from './perflog.js';
 import { uid, guessMediaType, sequenceDuration, VIDEO_EXT, AUDIO_EXT, IMAGE_EXT } from '../public/js/core/model.js';
+import { readXmeml, findMoved, buildSequences } from './xmlimport.js';
 
 // more file threads than Node's 4 (see electron/main.js); takes effect when the pool starts, at its first use
 process.env.UV_THREADPOOL_SIZE ||= '16';
@@ -628,6 +629,53 @@ route('POST', '/api/p/:id/media/link', async (req, { id }) => {
   }
   return { ids: await addMediaFiles(h, finalFiles, body.folder || null, body.folderName || null) };
 });
+// Import a timeline from Final Cut Pro 7 XML (Premiere, Resolve, Final Cut, Jimmy's own export): its files are linked
+// in place (one already in the bin is reused; a moved one is looked for by name next to the XML and in the project),
+// then its sequences are added, in a bin folder named after the XML. { path } → { sequences, media, missing, skipped }
+route('POST', '/api/p/:id/import-xml', async (req, { id }) => {
+  const h = await needProject(id);
+  const body = await readJsonBody(req);
+  const file = path.resolve(String(body.path || ''));
+  const text = await fsp.readFile(file, 'utf8').catch(() => { throw httpError(404, `Can't read ${file}`); });
+  let read;
+  try { read = readXmeml(text); } catch (err) { throw httpError(400, err.message); }
+  const xmlDir = path.dirname(file);
+  const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const byFile = new Map(); // file key → media id
+  const toAdd = new Map(); // absolute path → [file keys]
+  const missing = [];
+  for (const f of read.files.values()) {
+    let abs = f.path && fs.existsSync(f.path) ? path.resolve(f.path) : null;
+    if (!abs) abs = findMoved(f.name || path.basename(f.path || ''), [xmlDir, h.dir]);
+    if (!abs) { missing.push(f.name || f.path); continue; }
+    const have = h.doc.media.find((m) => m.path && same(path.resolve(h.resolve(m.path)), abs));
+    if (have) byFile.set(f.key, have.id);
+    else toAdd.set(abs, [...(toAdd.get(abs) || []), f.key]);
+  }
+  const folderName = path.basename(file).replace(/\.xml$/i, '') || 'Imported XML';
+  let folderId = null;
+  const unreadable = [];
+  const added = [];
+  for (const [abs, keys] of toAdd) {
+    try {
+      const [mid] = await addMediaFiles(h, [{ abs }], null, folderName);
+      for (const k of keys) byFile.set(k, mid);
+      added.push(mid);
+    } catch (err) { unreadable.push(`${path.basename(abs)} (${err.message})`); }
+  }
+  let built = null;
+  const r = await h.mutate((d) => {
+    let f = d.folders.find((x) => x.name.toLowerCase() === folderName.toLowerCase());
+    if (!f) { f = { id: uid('f'), name: folderName, parent: null }; d.folders.push(f); }
+    folderId = f.id;
+    const media = new Map(d.media.map((m) => [m.id, m]));
+    built = buildSequences(read, (key) => media.get(byFile.get(key)) || null, uid, { folder: folderId, taken: new Set(d.sequences.map((x) => x.name)) });
+    d.sequences.push(...built.sequences);
+  }, 'import XML');
+  if (r.error) throw httpError(423, r.error);
+  return { sequences: built.sequences.map((x) => ({ id: x.id, name: x.name, clips: x.clips.length })), media: added.length, reused: byFile.size - added.length,
+    missing: [...missing, ...unreadable], missingClips: built.missing, merged: built.merged, skipped: read.skipped, folder: folderId };
+});
 route('POST', '/api/p/:id/media/:mid/proxy', async (_req, { id, mid }) => {
   const h = await needProject(id);
   media.requestProxy(h, mid);
@@ -1172,6 +1220,8 @@ route('POST', '/api/p/:id/chat/send', async (req, { id }) => {
 // the project's Claude chats from every account, newest first (picking one continues it with the project's account)
 route('GET', '/api/p/:id/chats', async (_req, { id }) => {
   const h = await needProject(id);
+  // a project on Codex lists Codex's chats (its own saved sessions for this folder)
+  if (agentFor(id) === 'codex') return { chats: codexChats(h.dir).map(({ file, ...c }) => ({ ...c, name: chatName(c.id), title: chatName(c.id) || c.title })), current: chats.info(id).sessionId || null, live: chats.live(id), agent: 'codex' };
   await adoptChats(h.dir);
   return { chats: projectChats(h.dir).slice(0, 200), current: chats.info(id).sessionId || null, live: chats.live(id) };
 });

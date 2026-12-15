@@ -3,7 +3,8 @@
 // - `codex exec [resume <id>] … -` reads the prompt from stdin, appends { args, prompt } to FAKE_CODEX_LOG, writes what
 //   Codex writes to its session file under CODEX_HOME (the meta line, the messages, a token_count with the chat's size
 //   and the account's limits: FAKE_CODEX_LIMITS, JSON, else 42% of the 5 hours and 91% of the week) and prints the
-//   JSON events of one turn.
+//   JSON events of one turn. Sessions are saved as Codex 0.177+ saves them (finished items), or the older way
+//   (user_message / agent_message) with FAKE_CODEX_FORMAT=old. Each turn runs one wrapped command, as the real one does.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -31,12 +32,21 @@ process.stdin.on('end', () => {
   };
   const reply = `Done: ${prompt.trim().split('\n').pop().slice(0, 60)}`;
   if (!fs.existsSync(file)) fs.writeFileSync(file, line('session_meta', { id, cwd: process.cwd(), originator: 'codex_exec' }));
-  fs.appendFileSync(file, line('event_msg', { type: 'user_message', message: prompt })
-    + line('event_msg', { type: 'agent_message', message: reply })
+  const shell = ['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-Command', "$v='C:/x/bin/vedit.cmd'; & $v status"];
+  const item = (it) => line('event_msg', { type: 'item_completed', item: it });
+  fs.appendFileSync(file, (process.env.FAKE_CODEX_FORMAT === 'old'
+    ? line('event_msg', { type: 'user_message', message: prompt }) + line('event_msg', { type: 'agent_message', message: reply })
+    : item({ type: 'UserMessage', id: `u${Date.now()}`, content: [{ type: 'text', text: prompt }] })
+      + item({ type: 'CommandExecution', id: `c${Date.now()}`, command: shell, aggregated_output: 'ok\n', exit_code: 0, status: 'completed' })
+      + item({ type: 'AgentMessage', id: `a${Date.now()}`, content: [{ type: 'Text', text: reply }], phase: 'final_answer' })
+      + line('event_msg', { type: 'task_complete' }))
     + line('event_msg', { type: 'token_count', info: { last_token_usage: { input_tokens: 12000, cached_input_tokens: 11000, output_tokens: 345 }, model_context_window: 258400 }, rate_limits: limits }));
   const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
   if (!resume) out({ type: 'thread.started', thread_id: id });
   out({ type: 'turn.started' });
+  const cmd = "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'vedit status'";
+  out({ type: 'item.started', item: { id: 'item_1', type: 'command_execution', command: cmd, aggregated_output: '', exit_code: null, status: 'in_progress' } });
+  out({ type: 'item.completed', item: { id: 'item_1', type: 'command_execution', command: cmd, aggregated_output: 'ok\n', exit_code: 0, status: 'completed' } });
   out({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: reply } });
   out({ type: 'turn.completed', usage: { input_tokens: 12000, cached_input_tokens: 11000, output_tokens: 345 } });
 });

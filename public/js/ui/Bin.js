@@ -105,6 +105,22 @@ export function Bin({ tab }) {
       tab.ui.set({ binSelection: res.ids });
     } catch (err) { notify(err.message, 'error'); }
   };
+  // a timeline from Premiere, Resolve or Final Cut (FCP 7 XML): its media linked in place, its sequences added
+  const importXml = async () => {
+    const r = await pickPath({ title: 'Import XML (Premiere / Resolve / Final Cut)', mode: 'file', exts: ['xml'], okLabel: 'Import' });
+    if (!r?.path) return;
+    try {
+      const res = await post(`/api/p/${tab.projectId}/import-xml`, { path: r.path });
+      const seqs = res.sequences || [];
+      const sk = res.skipped || {};
+      const left = [sk.titles && `${sk.titles} title${sk.titles > 1 ? 's' : ''} or generator${sk.titles > 1 ? 's' : ''}`, sk.nested && `${sk.nested} nested sequence${sk.nested > 1 ? 's' : ''}`,
+        sk.transitions && `${sk.transitions} transition${sk.transitions > 1 ? 's' : ''}`, sk.effects && `effects on ${sk.effects} clip${sk.effects > 1 ? 's' : ''}`, sk.keyframes && `keyframes on ${sk.keyframes} clip${sk.keyframes > 1 ? 's' : ''}`].filter(Boolean);
+      const miss = res.missing?.length ? ` Not found: ${res.missing.slice(0, 3).join(', ')}${res.missing.length > 3 ? ` and ${res.missing.length - 3} more` : ''} (${res.missingClips} clip${res.missingClips === 1 ? '' : 's'} left out).` : '';
+      notify(`Imported ${seqs.map((x) => `"${x.name}" (${x.clips} clips)`).join(', ')}.${miss}${left.length ? ` Not brought over: ${left.join(', ')}.` : ''}`, miss || left.length ? 'warn' : 'success');
+      if (res.folder) tab.ui.set({ openFolders: { ...openFolders, [res.folder]: true }, binSelection: seqs.map((x) => x.id) });
+      if (seqs[0]) setTimeout(() => tab.setSequence(seqs[0].id), 300);
+    } catch (err) { notify(err.message, 'error'); }
+  };
   const newFolder = (parent = currentFolder()) => {
     const id = uid('f');
     tab.apply('New folder', (d) => { d.folders.push({ id, name: 'New folder', parent }); });
@@ -303,6 +319,7 @@ export function Bin({ tab }) {
       <${IconButton} icon="more" title="More" onClick=${(e) => {
         const r = e.currentTarget.getBoundingClientRect();
         openMenu(r.left, r.bottom + 4, [
+          { label: 'Import XML (Premiere / Resolve / Final Cut)…', icon: 'seq', action: importXml },
           { label: 'Import captions (SRT / VTT)…', icon: 'captions', action: () => srtInput.current.click() },
           { label: 'Export captions as SRT', icon: 'download', action: exportCaptions },
           { separator: true },

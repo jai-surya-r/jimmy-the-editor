@@ -28,7 +28,7 @@ const result = () => out({ type: 'result', subtype: 'success', is_error: false, 
 
 // FAKE_CLAUDE_TOOLS: MCP servers, skills and plugins to list and switch (mcp_status, mcp_toggle, reload_skills,
 // reload_plugins), with the settings file it was started with (--settings) logged and applied; "big" makes the chat
-// 160k tokens long ("huge" 520k) and /compact compacts it.
+// 160k tokens long ("huge" 520k). /compact compacts the chat (always), echoing the command as Claude Code does.
 const TOOLS = !!process.env.FAKE_CLAUDE_TOOLS;
 let settings = {};
 { const k = process.argv.indexOf('--settings'); if (k > 0) { try { settings = JSON.parse(fs.readFileSync(process.argv[k + 1], 'utf8')); } catch { /* inline or missing */ } } }
@@ -73,12 +73,14 @@ process.stdin.on('data', (d) => {
     }
     if (m.type !== 'user') continue;
     const text = (m.message.content || []).map((b) => b.text || '').join(' ');
-    if (TOOLS && /^\s*\/compact/.test(text)) {
+    if (/^\s*\/compact/.test(text)) {
       log({ subtype: 'compact-asked' });
       out({ type: 'system', subtype: 'status', status: 'compacting', session_id: session });
       setTimeout(() => {
         out({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: size, post_tokens: 9000 }, session_id: session });
         size = 9000;
+        // as Claude Code does: the command is echoed as a user message
+        user('<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>');
         result();
       }, 300);
       continue;

@@ -120,6 +120,37 @@ try {
   const agents = fs.readFileSync(path.join(PROJ, 'AGENTS.md'), 'utf8');
   ok(agents.includes('## You are Codex in Jimmy') && /view_image/.test(agents), "AGENTS.md tells Codex its own tools (view_image, apply_patch)");
   ok(!fs.existsSync(path.join(PROJ, 'CLAUDE.md')) || !fs.readFileSync(path.join(PROJ, 'CLAUDE.md'), 'utf8').includes('You are Codex'), "CLAUDE.md doesn't");
+
+  // commands show without the shell they were wrapped in
+  const steps = (log) => (log || []).flatMap((m) => (m.type === 'assistant' ? m.message.content : [])).filter((b) => b.type === 'tool_use');
+  const liveSteps = steps(got.filter((m) => m.t === 'msg' || m.t === 'message' || m.m).map((m) => m.m || m.msg || m.message).filter(Boolean));
+  const shownCmd = liveSteps.at(-1)?.input?.command;
+  ok(shownCmd === 'vedit status', `a command reads as Codex ran it, without the PowerShell wrapper (${shownCmd})`);
+
+  // the history list: Codex's own chats for this project, titled by what was asked (not the IP kit note)
+  const sid = a.sessionId;
+  await api('POST', `/api/p/${P}/chat/start`, { mode: 'new', agent: 'codex' });
+  const hist = await api('GET', `/api/p/${P}/chats`);
+  ok(hist.agent === 'codex' && hist.chats.length === 1 && hist.chats[0].id === sid, `the history lists the project's Codex chats (${hist.chats.map((c) => c.id).join(', ')})`);
+  ok(hist.chats[0]?.title === 'Trim the intro', `titled by its first message (${hist.chats[0]?.title})`);
+  // picking it brings the whole chat back: both messages, the steps and the replies
+  got.length = 0;
+  const back2 = await api('POST', `/api/p/${P}/chat/start`, { mode: 'resume', sessionId: sid, agent: 'codex' });
+  const reset = got.find((m) => m.t === 'reset');
+  const said = (reset?.log || []).filter((m) => m.type === 'user' && m.message.content.some((b) => b.type === 'text')).map((m) => m.message.content[0].text);
+  const replies = (reset?.log || []).filter((m) => m.type === 'assistant' && m.message.content.some((b) => b.type === 'text'));
+  ok(back2.sessionId === sid && said.join('|') === 'Trim the intro|Now the outro' && replies.length === 2, `the picked chat opens with its history (${said.join(' | ')}; ${replies.length} replies)`);
+  ok(steps(reset?.log).length === 2 && steps(reset?.log).every((b) => b.input.command === 'vedit status'), `with its steps, tidy (${steps(reset?.log).map((b) => b.input.command).join(', ')})`);
+  await turn('And the music');
+  ok(prompts().at(-1).args.includes(sid), 'and continues that same Codex thread');
+  // chats saved by older Codex versions still open
+  const oldFile = path.join(HOME, 'sessions', '2026', '12', '13', 'rollout-2026-12-13T09-00-00-oldfmt.jsonl');
+  fs.mkdirSync(path.dirname(oldFile), { recursive: true });
+  fs.writeFileSync(oldFile, [{ type: 'session_meta', payload: { id: 'oldfmt', cwd: PROJ } }, { type: 'event_msg', payload: { type: 'user_message', message: 'Old question' } }, { type: 'event_msg', payload: { type: 'agent_message', message: 'Old answer' } }].map((x) => JSON.stringify(x)).join('\n') + '\n');
+  got.length = 0;
+  await api('POST', `/api/p/${P}/chat/start`, { mode: 'resume', sessionId: 'oldfmt', agent: 'codex' });
+  const oldLog = got.find((m) => m.t === 'reset')?.log || [];
+  ok(oldLog.length === 2 && oldLog[1].message.content[0].text === 'Old answer', 'a chat in the older format opens too');
 } finally {
   try { ws?.close(); } catch { /* closed */ }
   await srv.stop();

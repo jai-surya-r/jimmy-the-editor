@@ -280,9 +280,9 @@ export function createRemote(ctx) {
 
   // ------------------------------------------------------------------ Claude's chats → the phone
   function chatToPhone(s, kind, info) {
-    if (s.agent === 'codex') return;
+    const who = s.agent === 'codex' ? 'Codex' : 'Claude';
     const project = projectName(s.projectId);
-    const account = 'configDir' in s ? s.configDir : accountFor(s.projectId);
+    const account = s.agent !== 'codex' && 'configDir' in s ? s.configDir : accountFor(s.projectId); // (Codex: the project's Claude account gets it)
     if (kind === 'ask') {
       const inp = info.input || {};
       const q = info.tool === 'AskUserQuestion' ? inp.questions?.[0] : null;
@@ -300,17 +300,21 @@ export function createRemote(ctx) {
     const prompt = String(turn.prompt || '').split('\n\n(About this message from Jimmy')[0];
     const review = /review comment/i.test(prompt);
     const task = review ? summaryOf(prompt.replace(/ Run `?vedit[\s\S]*$/, ''), 300) : summaryOf(prompt, 300);
+    // the heading says what this reply was for (this turn's request), not the chat's first message: a chat has many replies
+    const asked = /I left (\d+) review comments? on "([^"]+)"(?: (v\d+))?/.exec(prompt);
+    const headline = asked ? `${asked[1]} comment${asked[1] === '1' ? '' : 's'} on "${asked[2]}"${asked[3] ? ` ${asked[3]}` : ''}` : summaryOf(prompt, 70) || info.title;
     const todos = Array.isArray(turn.todos) ? turn.todos : null;
     const doneSteps = todos ? todos.filter((t) => t.status === 'completed').length : 0;
     const facts = [];
-    if (task) facts.push(`**Task:** ${task}`);
+    if (task) facts.push(`**You asked:** ${task}`);
+    if (info.title && info.title !== headline && !task.startsWith(info.title.replace(/…$/, ''))) facts.push(`**Chat:** ${info.title}`);
     if (todos?.length) facts.push(`**Progress:** ${doneSteps} of ${todos.length} steps done\n\n${todos.map((t) => `- ${t.status === 'completed' ? '✓' : t.status === 'in_progress' ? '▸' : '○'} ${t.text}`).join('\n')}`);
     facts.push(`**Took:** ${took(info.durationMs || 0)}${turn.tools ? ` · ${plural(turn.tools, 'step')} with tools` : ''}`);
     phoneNotify({ account, event: 'chatDone', kind: kind === 'error' ? 'failed' : 'chat', cat: review ? 'review' : 'claude', project, pid: s.projectId,
       ref: { sessionId: s.sessionId || null, steps: todos?.length ? [doneSteps, todos.length] : null },
-      title: `${kind === 'error' ? 'Claude stopped with an error' : review ? 'Review fixes done' : 'Claude finished'}: ${info.title}`,
-      body: summaryOf(reply) || (kind === 'error' ? 'It stopped with an error.' : 'Done.'),
-      detail: `${reply || '(no reply text)'}\n\n---\n\n${facts.join('\n\n')}` });
+      title: `${kind === 'error' ? `${who} stopped with an error` : review ? 'Review fixes done' : `${who} finished`}: ${headline}`,
+      body: summaryOf(reply) || (kind === 'error' ? 'It stopped with an error.' : `${who} finished without a written reply.`),
+      detail: `${reply || '(no written reply)'}\n\n---\n\n${facts.join('\n\n')}` });
   }
 
   // ------------------------------------------------------------------ what Jimmy is doing (the phone's Activity, jimmy_activity)

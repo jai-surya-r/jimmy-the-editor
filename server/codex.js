@@ -160,19 +160,87 @@ export function codexSessions(cwd, limit = 50) {
   return out;
 }
 
-// A saved session as chat log messages (what was said, not the steps in between).
+// What Jimmy put before a message (the IP kit note at a chat's start) isn't part of what the user said.
+export const stripJimmyNote = (text) => String(text || '').replace(/^\(From Jimmy: [\s\S]*?\)\n\n/, '');
+
+// A command as the chat shows it: without the shell it was wrapped in ("powershell.exe -Command '…'") and with
+// Jimmy's vedit called by name rather than through its full install path.
+export function commandLabel(cmd) {
+  let c = Array.isArray(cmd) ? (cmd.length >= 3 && /^-(Command|c|lc)$|^\/c$/i.test(cmd[cmd.length - 2]) ? cmd[cmd.length - 1] : cmd.join(' ')) : String(cmd || '');
+  const m = /^\s*"?[^"\s]*?(?:powershell|pwsh|bash|zsh|sh|cmd)(?:\.exe)?"?\s+(?:-NoProfile\s+|-NonInteractive\s+)*(?:-Command|-lc|-c|\/c)\s+([\s\S]+)$/i.exec(c);
+  if (m) { c = m[1].trim(); if (/^'[\s\S]*'$/.test(c)) c = c.slice(1, -1).replace(/''/g, "'"); else if (/^"[\s\S]*"$/.test(c)) c = c.slice(1, -1); }
+  const v = /\$(\w+)\s*=\s*'[^']*[\\/]vedit(?:\.cmd|\.mjs)?'\s*;\s*/i.exec(c);
+  if (v) c = c.replace(v[0], '').replace(new RegExp(`&\\s*\\$${v[1]}\\b`, 'g'), 'vedit');
+  return c.trim();
+}
+
+const fromFileUrl = (u) => { try { return u.startsWith('file:') ? decodeURIComponent(new URL(u).pathname).replace(/^\/([A-Za-z]:)/, '$1') : u; } catch { return u; } };
+
+// One finished item of a saved session (Codex 0.177+: event_msg item_completed) → chat log messages
+function historyItem(it, n) {
+  const id = it.id || `h${n}`;
+  const step = (name, input) => ({ type: 'assistant', message: { id: `hx-${id}`, content: [{ type: 'tool_use', id, name, input }] }, history: true });
+  const result = (text, isError) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: String(text || '').slice(-20000), is_error: !!isError }] }, history: true });
+  const text = (c) => (Array.isArray(c) ? c : []).map((b) => b?.text || '').filter(Boolean).join('\n');
+  switch (it.type) {
+    case 'UserMessage': { const t = stripJimmyNote(text(it.content)); return t ? [{ type: 'user', message: { role: 'user', content: [{ type: 'text', text: t }] }, history: true }] : []; }
+    case 'AgentMessage': { const t = text(it.content); return t ? [{ type: 'assistant', message: { id: `h-${id}`, content: [{ type: 'text', text: t }] }, history: true }] : []; }
+    case 'CommandExecution': return [step('Bash', { command: commandLabel(it.command) }), result(it.aggregated_output, it.status === 'failed' || (it.exit_code != null && it.exit_code !== 0))];
+    case 'FileChange': return [step('ApplyPatch', { files: Object.entries(it.changes || {}).map(([p, c]) => `${c?.type || 'update'} ${p}`) }), result(it.status || 'done', it.status === 'failed')];
+    case 'McpToolCall': return [step(it.appName && it.actionName ? `${it.appName}.${it.actionName}` : `${it.server}.${it.tool}`, it.arguments || {}), result(text(it.result?.content) || it.status, it.status === 'failed' || it.result?.isError)];
+    case 'ImageView': return [step('Read', { file_path: fromFileUrl(String(it.path || '')) }), result('viewed')];
+    case 'Extension': return it.kind === 'web.search' ? [step('WebSearch', { query: it.query || it.action?.url || '' }), result('done')] : [];
+    default: return [];
+  }
+}
+
+// A saved session as chat log messages: what was said and the steps in between, each turn ended as the live chat
+// ends it. Reads both Codex's current format (items) and the older one (user_message / agent_message).
 export function loadCodexHistory(file) {
   const log = [];
+  let items = false, open = false;
   try {
     for (const l of fs.readFileSync(file, 'utf8').split('\n')) {
       if (!l.includes('"event_msg"')) continue;
       let m; try { m = JSON.parse(l); } catch { continue; }
       const p = m.payload || {};
-      if (p.type === 'user_message' && p.message) log.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: p.message }] }, history: true });
-      else if (p.type === 'agent_message' && p.message) log.push({ type: 'assistant', message: { id: `h${log.length}`, content: [{ type: 'text', text: p.message }] }, history: true });
+      if (p.type === 'item_completed' && p.item) {
+        items = true;
+        const out = historyItem(p.item, log.length);
+        if (out.length) open = true;
+        log.push(...out);
+      } else if (p.type === 'task_complete' && open) { log.push({ type: 'result', history: true }); open = false; }
+      else if (!items && p.type === 'user_message' && p.message) log.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: stripJimmyNote(p.message) }] }, history: true });
+      else if (!items && p.type === 'agent_message' && p.message) log.push({ type: 'assistant', message: { id: `h${log.length}`, content: [{ type: 'text', text: p.message }] }, history: true });
     }
   } catch { /* no history */ }
   return log;
+}
+
+// The project's Codex chats for the history list, newest first, in the shape of Claude's (chathistory.js projectChats):
+// { id, title, updatedAt, size, accounts }. The title is the chat's first message.
+export function codexChats(cwd, limit = 200) {
+  const out = [];
+  for (const { id, file } of codexSessions(cwd, limit)) {
+    let st; try { st = fs.statSync(file); } catch { continue; }
+    let title = '';
+    try {
+      const fd = fs.openSync(file, 'r');
+      const b = Buffer.alloc(Math.min(st.size, 1 << 20));
+      const head = b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, 0));
+      fs.closeSync(fd);
+      for (const l of head.split('\n')) {
+        if (!l.includes('"event_msg"')) continue;
+        let m; try { m = JSON.parse(l); } catch { continue; }
+        const p = m.payload || {};
+        const t = p.type === 'item_completed' && p.item?.type === 'UserMessage' ? (p.item.content || []).map((x) => x?.text || '').join(' ')
+          : p.type === 'user_message' ? p.message : '';
+        if (t) { title = stripJimmyNote(t).replace(/\s+/g, ' ').trim().slice(0, 80); break; }
+      }
+    } catch { /* unreadable */ }
+    out.push({ id, title: title || 'Untitled chat', updatedAt: st.mtimeMs, size: st.size, accounts: ['Codex'], file });
+  }
+  return out.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 const SANDBOX = { plan: 'read-only', auto: 'danger-full-access' }; // everything else: workspace-write
@@ -216,7 +284,7 @@ export function codexEventToLog(e) {
   const step = (name, input) => ({ type: 'assistant', message: { id: `cx-${it.id}`, content: [{ type: 'tool_use', id: it.id, name, input }] } });
   const result = (text, isError) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: it.id, content: String(text || '').slice(-20000), is_error: !!isError }] } });
   if (e.type === 'item.started' && it) {
-    if (it.type === 'command_execution') return [step('Bash', { command: it.command })];
+    if (it.type === 'command_execution') return [step('Bash', { command: commandLabel(it.command) })];
     return [];
   }
   if (e.type === 'item.completed' && it) {

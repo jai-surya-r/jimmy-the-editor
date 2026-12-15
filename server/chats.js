@@ -65,7 +65,9 @@ const chatOffSettings = (configDir) => {
     ...(o.plugins.length ? { enabledPlugins: Object.fromEntries(o.plugins.map((n) => [n, false])) } : {}),
   };
 };
-const NOTE_RE = /^\s*<(jimmy-sequence|task-notification)/; // the sequence note sent with each message to a linked chat; Claude Code's own background notes
+const NOTE_RE = /^\s*<(jimmy-sequence|task-notification)/;
+// text in a user message that the user didn't write: Claude Code's command echoes and notes, a slash command, a resumed chat's summary
+const NOT_SAID_RE = /^\s*(<(jimmy-sequence|task-notification|command-|local-command|system-reminder)|This session is being continued from a previous conversation|\/[\w-]+\s*$)/; // the sequence note sent with each message to a linked chat; Claude Code's own background notes
 // A note about Claude Code's own housekeeping: Claude answers it, nobody needs to hear about that (ClaudeChat.js hides it).
 const HOUSEKEEPING_RE = /^\s*<task-notification>[\s\S]*(Monitor expired|didn't finish before the previous session ended)/;
 const textOf = (m) => { const c = m.message?.content; return typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b.type === 'text').map((b) => b.text).join('\n') : ''; };
@@ -239,7 +241,7 @@ export class ChatManager {
     // a chat still live in the background comes back as it is (one busy on another account too; an idle one reopens)
     if (live && (offKey(live.configDir) === offKey(configDir) || live.busy)) return this.show(live);
     if (live) this.stop(live);
-    if (agent === 'codex') return this.startCodex(projectId, cwd, { mode, model, effort, permissionMode, kit });
+    if (agent === 'codex') return this.startCodex(projectId, cwd, { mode, sessionId, model, effort, permissionMode, kit });
     // continue the newest chat, or a picked one, from whichever account it was made with
     const resumeId = want ? bringChat(configDir, cwd, want) : null;
     const s = this.spawn(projectId, cwd, { resumeId, model, effort, permissionMode, configDir, kit });
@@ -474,8 +476,10 @@ export class ChatManager {
   }
 
   // Codex: no long-running process; each message runs one `codex exec` turn on the same thread.
-  startCodex(projectId, cwd, { mode, model, effort, permissionMode, kit }) {
-    const last = mode === 'continue' ? codexSessions(cwd, 1)[0] : null;
+  startCodex(projectId, cwd, { mode, sessionId, model, effort, permissionMode, kit }) {
+    // the newest chat, or a picked one from the history list
+    const picked = mode === 'resume' && sessionId ? codexSessionFile(sessionId) : null;
+    const last = picked ? { id: sessionId, file: picked } : mode === 'continue' ? codexSessions(cwd, 1)[0] : null;
     ensureClaudeMd(cwd, 'AGENTS.md').catch(() => {});
     const s = {
       agent: 'codex', projectId, cwd, proc: null, configDir: null, running: true, busy: false, model: model || '',
@@ -547,10 +551,15 @@ export class ChatManager {
           this.push(s, { type: 'result', isError: true, error: signIn ? 'Codex is not signed in (OpenAI login).'
             : err.trim().split('\n').slice(-6).join('\n') || `Codex exited (code ${code}). Is the Codex CLI installed? Run "codex" once in a terminal.` });
         }
+        const stopped = s.interrupted; // (pressed Stop: no message to the phone)
         s.interrupted = false;
         this.codexRead(s);
         this.status(s);
         if (ended) this.notice(s, 'done');
+        if (!stopped) {
+          const failed = s.log[s.log.length - 1]?.type === 'result' && s.log[s.log.length - 1].isError;
+          try { this.onEvent(s, failed ? 'error' : 'done', { title: this.chatTitle(s), durationMs: Date.now() - (s.turnStart || Date.now()), text: failed ? String(s.log[s.log.length - 1].error || '') : this.lastReply(s), turn: this.turnInfo(s) }); } catch (err) { console.warn('[chats] event:', err.message); }
+        }
       },
     });
     this.status(s);
@@ -727,7 +736,9 @@ export class ChatManager {
       return;
     }
     if (m.type === 'result') {
-      const quiet = s.quiet && !s.busy; // (a message from the user during it makes this an ordinary turn)
+      // (a message from the user during it makes this an ordinary turn); a compact isn't a reply: no message for it
+      const quiet = (s.quiet && !s.busy) || !!s.compactTurn;
+      s.compactTurn = false;
       s.busy = false;
       s.compacting = false;
       const win = Math.max(0, ...Object.values(m.modelUsage || {}).map((u) => u?.contextWindow || 0));
@@ -802,8 +813,8 @@ export class ChatManager {
 
   // the chat's name, else the start of its first message
   chatTitle(s) {
-    const said = (b) => b.type === 'text' && !NOTE_RE.test(b.text || '');
-    const first = s.log.find((m) => m.type === 'user' && (typeof m.message?.content === 'string' || m.message?.content?.some?.(said)))?.message.content;
+    const said = (b) => b.type === 'text' && !NOT_SAID_RE.test(b.text || '');
+    const first = s.log.find((m) => m.type === 'user' && !m.parent && (typeof m.message?.content === 'string' ? !NOT_SAID_RE.test(m.message.content) : m.message?.content?.some?.(said)))?.message.content;
     const text = typeof first === 'string' ? first : Array.isArray(first) ? first.find(said)?.text : '';
     return chatName(s.sessionId) || String(text || 'Chat').replace(/\s+/g, ' ').trim().slice(0, 60);
   }
@@ -835,7 +846,7 @@ export class ChatManager {
         }
       }
       if (m.type === 'user') {
-        const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b) => b.type === 'text' && !NOTE_RE.test(b.text || '')).map((b) => b.text).join('\n') : '';
+        const text = typeof content === 'string' ? (NOT_SAID_RE.test(content) ? '' : content) : Array.isArray(content) ? content.filter((b) => b.type === 'text' && !NOT_SAID_RE.test(b.text || '')).map((b) => b.text).join('\n') : '';
         if (text.trim()) { prompt = text.trim(); break; }
       }
     }
@@ -956,6 +967,7 @@ export class ChatManager {
       content.unshift({ type: 'text', text: `<jimmy-sequence id="${seq.id}" name="${String(seq.name).replace(/"/g, "'")}">This chat works only on sequence "${seq.name}" (${seq.id}). Change only that sequence in project.json and leave every other sequence exactly as it is: other chats are editing them.</jimmy-sequence>` });
     }
     const message = { role: 'user', content };
+    s.compactTurn = /^\s*\/compact\b/.test(body);
     if (!s.busy) s.turnStart = Date.now();
     s.busy = true;
     // (the first message of a new chat process waits for its MCP servers: waitMcp)
