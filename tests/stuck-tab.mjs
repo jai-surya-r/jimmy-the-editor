@@ -35,6 +35,11 @@ try {
 
   srv = await startServer(env);
   page = await connectPage();
+  // Jimmy opens fresh (Step 116): only a reload of the same window brings its tabs back, so the restored tab is made
+  // that way, in the new window, for the project this server doesn't know
+  await page.call((p) => { localStorage.setItem('ce.tabs', JSON.stringify([{ id: 'stuck1', projectId: p }])); localStorage.setItem('ce.activeTab', '"stuck1"'); sessionStorage.setItem('jimmy.window', '1'); location.reload(); }, id);
+  await sleep(1500);
+  for (let i = 0; i < 100; i++) { if (await page.call(() => !!window.__jimmy).catch(() => false)) break; await sleep(200); }
   const status = () => page.call(() => { const t = window.__jimmy.activeTab(); const s = t?.store.get(); return { status: s?.status, err: s?.loadError, name: s?.doc?.name, tabs: window.__jimmy.app.get().tabs.length }; });
   for (let i = 0; i < 50; i++) { if ((await status()).status === 'error') break; await sleep(100); }
   const before = await status();

@@ -100,7 +100,8 @@ try {
   const txt = await page.call(() => document.querySelector('.modal')?.textContent || '');
   ok(!/Projects folder/.test(txt) && !/Claude CLI for project folders/.test(txt), 'Settings has no projects folder / vedit lines');
   const testBtn = await page.call(() => !![...document.querySelectorAll('.modal button')].find((b) => /Test this computer again/.test(b.textContent)));
-  ok(testBtn, 'Settings has "Test this computer again" (Windows)');
+  // (the power profile is Windows only: on a Mac, Smart scheduling decides)
+  ok(process.platform === 'win32' ? testBtn : !testBtn, process.platform === 'win32' ? 'Settings has "Test this computer again" (Windows)' : 'no power profile test on this system (Windows only)');
   if (testBtn) {
     // the first test may still be running from the start: wait for it, then test again by hand
     await until(async () => !(await api('GET', '/api/state')).machine?.testing, 120000);

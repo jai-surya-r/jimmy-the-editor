@@ -19,7 +19,8 @@ try {
   ws.send(JSON.stringify({ type: 'subscribe', projectId: id }));
   await sleep(300);
 
-  const { job } = await api('POST', `/api/p/${id}/render`, { sequenceId: 's_cuts', quality: 'high', addVersion: false, name: `close-test-${Date.now()}` });
+  const { job } = await api('POST', `/api/p/${id}/render`, { sequenceId: 's_cuts', quality: 'standard', addVersion: false, name: `close-test-${Date.now()}` });
+  // (not 'high': the desktop app pre-renders at that quality, and an export of chunks already made ends at once)
   await sleep(500);
   let w = await api('GET', `/api/p/${id}/work?client=me`);
   ok(w.exports === 1, `the running export is listed (${JSON.stringify(w)})`);
