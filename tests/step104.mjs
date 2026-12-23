@@ -5,7 +5,7 @@
 //   JIMMY_APP=electron node tests/step104.mjs
 import fs from 'node:fs';
 import path from 'node:path';
-import { startServer, openGolden, api, WORK, PORT, ROOT } from './lib/server.mjs';
+import { startServer, openGolden, api, WORK, PORT, ROOT, APP_DATA } from './lib/server.mjs';
 
 if (process.env.JIMMY_APP !== 'electron' && !process.env.JIMMY_APP_EXE) { console.error('run with JIMMY_APP=electron'); process.exit(1); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -29,7 +29,7 @@ const shot = async (page, name) => { try { const { data } = await page.send('Pag
 
 // the power test runs for real here (Windows): JIMMY_NO_MACHINE_TEST off for this run; the test app's settings are
 // put back afterwards (a first test applies its tier's settings)
-const APPCFG = path.join(WORK, 'app-data', 'config.json');
+const APPCFG = path.join(APP_DATA, 'config.json');
 const appCfg = fs.existsSync(APPCFG) ? fs.readFileSync(APPCFG) : null;
 // 0.1.5's one list for every account: set aside at start, not applied (the lists are per account now)
 { let c = {}; try { c = JSON.parse(appCfg || '{}'); } catch { /* new */ } delete c.chatOffBy; delete c.chatOffRestored; fs.mkdirSync(path.dirname(APPCFG), { recursive: true }); fs.writeFileSync(APPCFG, JSON.stringify({ ...c, chatOff: { mcp: ['local-files'], skills: ['pacing'], plugins: [] } })); }

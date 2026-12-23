@@ -218,7 +218,8 @@ export function loadCodexHistory(file) {
       else if (!items && p.type === 'agent_message' && p.message) log.push({ type: 'assistant', message: { id: `h${log.length}`, content: [{ type: 'text', text: p.message }] }, history: true });
     }
   } catch { /* no history */ }
-  return log;
+  // a Compact from Jimmy (chats.js codexTurn) shows as a note, not as something the person said
+  return log.map((m) => (m.type === 'user' && /^Jimmy compacted this chat/.test(m.message?.content?.[0]?.text || '') ? { type: 'note', text: 'Chat compacted', history: true } : m));
 }
 
 // The project's Codex chats for the history list, from every Codex account (accounts: [{ name, dir }]), newest first, in
@@ -280,8 +281,32 @@ export function bringCodexChat(threadId, home, accounts = []) {
 
 const SANDBOX = { plan: 'read-only', auto: 'danger-full-access' }; // everything else: workspace-write
 
+// The chat tools list's name for Codex's ChatGPT apps (connectors), switched with features.apps
+export const CODEX_APPS = 'ChatGPT apps';
+// The MCP servers a Codex account has set up (`codex mcp list --json`): [{ name, enabled }] (kept 30 s)
+const mcpCache = new Map();
+export function codexMcpList(home) {
+  const key = codexHome(home);
+  const hit = mcpCache.get(key);
+  if (hit && Date.now() - hit.at < 30000) return hit.p;
+  const p = new Promise((resolve, reject) => {
+    const proc = spawn(isWin ? 'codex mcp list --json' : 'codex', isWin ? [] : ['mcp', 'list', '--json'], { env: codexEnv({ ...process.env }, home), shell: isWin, windowsHide: true });
+    let out = '';
+    const t = setTimeout(() => { try { proc.kill(); } catch { /* gone */ } }, 15000);
+    proc.stdout.on('data', (d) => { out += d; });
+    proc.on('error', (e) => { clearTimeout(t); reject(e); });
+    proc.on('close', () => {
+      clearTimeout(t);
+      try { resolve(JSON.parse(out.slice(out.indexOf('['))).map((x) => ({ name: String(x.name), enabled: x.enabled !== false }))); } catch { resolve([]); }
+    });
+  });
+  mcpCache.set(key, { at: Date.now(), p });
+  p.catch(() => mcpCache.delete(key));
+  return p;
+}
+
 // Run one turn: `codex exec [resume <thread>] --json … -` with the prompt on stdin. onEvent gets each JSON event.
-export function runCodexTurn({ cwd, env, home, threadId, model, effort, permissionMode, images = [], prompt, onEvent, onClose }) {
+export function runCodexTurn({ cwd, env, home, threadId, model, effort, permissionMode, images = [], prompt, config = [], onEvent, onClose }) {
   const sandbox = SANDBOX[permissionMode] || 'workspace-write';
   const args = ['exec'];
   if (threadId) args.push('resume', threadId);
@@ -290,6 +315,7 @@ export function runCodexTurn({ cwd, env, home, threadId, model, effort, permissi
     '-c', 'sandbox_workspace_write.network_access=true');
   if (model) args.push('-m', model);
   if (effort) args.push('-c', `model_reasoning_effort=${effort}`);
+  for (const c of config) args.push('-c', c);
   for (const img of images) args.push('-i', img);
   args.push('-');
   const q = (a) => (isWin ? (/[\s"&|<>^()]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a) : a);
@@ -310,6 +336,99 @@ export function runCodexTurn({ cwd, env, home, threadId, model, effort, permissi
   proc.on('close', (code) => onClose(code, err));
   proc.stdin.on('error', () => {});
   proc.stdin.end(prompt);
+  return proc;
+}
+
+// Manual mode (each command asks first): `codex exec` can't ask, so the turn runs on `codex app-server`, which sends
+// an approval request for each command (and file change) it hasn't been told is safe. onApproval({ kind, command,
+// cwd, reason, files }, reply) shows it; reply('accept' | 'acceptForSession' | 'decline' | 'cancel') answers it.
+// The app-server's notifications are turned into the same events as `codex exec --json` prints, so the chat reads
+// both alike. The sandbox is full access (Codex on Windows falls back to read-only for workspace-write): the asking
+// is what guards it. Returns the process (stopping it stops the turn).
+export function runCodexAppTurn({ cwd, env, home, threadId, model, effort, images = [], prompt, config = [], acceptEdits = false, onEvent, onApproval, onClose }) {
+  const args = ['app-server'];
+  for (const c of ['sandbox_workspace_write.network_access=true', ...config]) args.push('-c', c);
+  const q = (a) => (isWin ? (/[\s"&|<>^()]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a) : a);
+  const proc = spawn(isWin ? `codex ${args.map(q).join(' ')}` : 'codex', isWin ? [] : args, { cwd, env: codexEnv({ ...env }, home), shell: isWin, windowsHide: true });
+  let buf = '', err = '', next = 0, done = false, thread = threadId || null, turnId = null, usage = null;
+  const waiting = new Map();
+  const write = (m) => { try { proc.stdin.write(`${JSON.stringify(m)}\n`); } catch { /* gone */ } };
+  const call = (method, params) => new Promise((resolve, reject) => { const id = ++next; waiting.set(id, { resolve, reject }); write({ id, method, params }); });
+  const stop = () => {
+    if (done) return;
+    done = true;
+    try { proc.stdin.end(); } catch { /* gone */ }
+    setTimeout(() => { if (isWin && proc.pid) spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], { windowsHide: true }); else try { proc.kill(); } catch { /* gone */ } }, 300);
+  };
+  // an app-server item → the shape `codex exec --json` prints
+  const exec = (it) => {
+    const st = it.status === 'completed' ? 'completed' : it.status === 'inProgress' ? 'in_progress' : it.status;
+    switch (it.type) {
+      case 'commandExecution': return { id: it.id, type: 'command_execution', command: it.command, aggregated_output: it.status === 'declined' ? 'Declined: not allowed to run.' : it.aggregatedOutput || '', exit_code: it.status === 'declined' ? 1 : it.exitCode, status: st };
+      case 'agentMessage': return { id: it.id, type: 'agent_message', text: it.text };
+      case 'reasoning': return { id: it.id, type: 'reasoning', text: [...(it.summary || []), ...((it.summary || []).length ? [] : it.content || [])].join('\n\n') };
+      case 'fileChange': return { id: it.id, type: 'file_change', changes: (it.changes || []).map((c) => ({ kind: c.kind?.type || c.kind, path: c.path })), status: st };
+      case 'mcpToolCall': return { id: it.id, type: 'mcp_tool_call', server: it.server, tool: it.tool, arguments: it.arguments, status: st };
+      case 'webSearch': return { id: it.id, type: 'web_search', query: it.query };
+      default: return null;
+    }
+  };
+  const onMessage = (m) => {
+    if (m.id != null && !m.method) { // an answer to one of ours
+      const w = waiting.get(m.id);
+      waiting.delete(m.id);
+      if (w) (m.error ? w.reject(new Error(m.error.message || 'Codex refused')) : w.resolve(m.result));
+      return;
+    }
+    const p = m.params || {};
+    if (m.id != null) { // Codex asks something
+      const reply = (decision) => write({ id: m.id, result: { decision } });
+      if (m.method === 'item/commandExecution/requestApproval') onApproval({ kind: 'command', command: commandLabel(p.command), cwd: p.cwd, reason: p.reason || '' }, reply);
+      else if (m.method === 'item/fileChange/requestApproval') { if (acceptEdits) reply('accept'); else onApproval({ kind: 'file', reason: p.reason || '', cwd: p.grantRoot || cwd }, reply); }
+      else write({ id: m.id, error: { code: -32601, message: 'Jimmy does not answer this' } });
+      return;
+    }
+    if (p.threadId && thread && p.threadId !== thread) return; // (another thread, e.g. a subagent's)
+    if (m.method === 'item/started' && p.item) { const it = exec(p.item); if (it) onEvent({ type: 'item.started', item: it }); }
+    else if (m.method === 'item/completed' && p.item) { const it = exec(p.item); if (it) onEvent({ type: 'item.completed', item: it }); }
+    else if (m.method === 'thread/tokenUsage/updated') usage = p.tokenUsage?.last || usage;
+    else if (m.method === 'error' && p.error) onEvent({ type: 'error', message: [p.error.message, p.error.additionalDetails].filter(Boolean).join(': ') });
+    else if (m.method === 'turn/completed' && p.turn && (!turnId || p.turn.id === turnId)) {
+      if (p.turn.status === 'failed') onEvent({ type: 'turn.failed', error: { message: p.turn.error?.message || 'Codex failed' } });
+      else if (p.turn.status === 'completed') onEvent({ type: 'turn.completed', usage: { input_tokens: usage?.inputTokens || 0, cached_input_tokens: usage?.cachedInputTokens || 0, output_tokens: usage?.outputTokens || 0 } });
+      stop();
+    }
+  };
+  proc.stdout.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line.startsWith('{')) continue;
+      let m;
+      try { m = JSON.parse(line); } catch { continue; }
+      try { onMessage(m); } catch (e) { err += `\n${e.message}`; }
+    }
+  });
+  proc.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+  proc.on('error', (e) => { err += `\n${e.message}`; });
+  proc.on('close', (code) => { done = true; for (const w of waiting.values()) w.reject(new Error('Codex stopped')); waiting.clear(); onClose(code, err); });
+  proc.stdin.on('error', () => {});
+  (async () => {
+    await call('initialize', { clientInfo: { name: 'jimmy', title: 'Jimmy', version: '1' }, capabilities: null });
+    write({ method: 'initialized' });
+    const opts = { cwd, sandbox: 'danger-full-access', approvalPolicy: 'untrusted', ...(model ? { model } : {}) };
+    if (thread) await call('thread/resume', { threadId: thread, ...opts });
+    else {
+      const r = await call('thread/start', opts);
+      thread = r?.thread?.id;
+      onEvent({ type: 'thread.started', thread_id: thread });
+    }
+    const input = [{ type: 'text', text: prompt, text_elements: [] }, ...images.map((p) => ({ type: 'localImage', path: p }))];
+    const r = await call('turn/start', { threadId: thread, input, ...(effort ? { effort } : {}) });
+    turnId = r?.turn?.id || null;
+  })().catch((e) => { if (!done) { onEvent({ type: 'turn.failed', error: { message: e.message } }); stop(); } });
   return proc;
 }
 

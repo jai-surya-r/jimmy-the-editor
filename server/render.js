@@ -14,7 +14,7 @@ import path from 'node:path';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { FFMPEG, FFPROBE, perf, renderSlots, withThreads, lowerPriority, HAS_X264, HEVC_CPU, cpuH264, cpuH264Rate, cpuHevc } from './ffmpeg.js';
 import { planSequence, writeSpec, touch } from './chunks.js';
-import { DecodeStream } from './decodestream.js';
+import { DecodeStream, wideGamut } from './decodestream.js';
 import { sanitizeFolderName, toPosix, existsRecently } from './util.js';
 import { getConfig } from './config.js';
 import { tempRoot } from './cachedir.js';
@@ -43,6 +43,27 @@ export const EXPORT_RATES = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
 
 // An export's file name as typed (Export › File name): without the extension if that was typed too, made safe for
 // every file system. Empty: the caller's default name.
+// The export's file: <base>.<ext>; when that is there already (or another export is writing it) "<base> (1)", "(2)"…
+// With replace (the person said "Replace" when Export warned the file exists) it is written over, unless another
+// export is still writing it.
+function pickOutput(dir, base, ext, live, replace) {
+  const busy = (f) => live.some((j) => j.output === f);
+  let file = path.join(dir, `${base}.${ext}`);
+  if (replace && !busy(file)) return file;
+  for (let i = 1; fs.existsSync(file) || busy(file); i++) file = path.join(dir, `${base} (${i}).${ext}`);
+  return file;
+}
+
+// Export › File name: is there a file of that name in that folder already? (the dialog asks Replace / Don't replace)
+export function exportExists(handle, { name, ext, outDir }) {
+  const e = String(ext || 'mp4').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'mp4';
+  const base = outputBase(name, e);
+  if (!base) return { exists: false };
+  const dir = outDir ? handle.resolve(String(outDir)) : handle.layout.renders;
+  const file = path.join(dir, `${base}.${e}`);
+  return { exists: fs.existsSync(file), file: `${base}.${e}` };
+}
+
 function outputBase(name, ext) {
   const n = String(name || '').trim();
   const bare = n.toLowerCase().endsWith(`.${ext}`) ? n.slice(0, -ext.length - 1).trim() : n;
@@ -570,8 +591,7 @@ export class RenderManager {
     await fsp.mkdir(dir, { recursive: true });
     const live = [...this.jobs.values()].filter((j) => j !== job && !FINISHED.includes(j.status));
     const base = outputBase(job.opts.name, fmt.ext) || sanitizeFolderName(`${seq.name} audio`);
-    let file = path.join(dir, `${base}.${fmt.ext}`);
-    for (let i = 2; fs.existsSync(file) || live.some((j) => j.output === file); i++) file = path.join(dir, `${base} (${i}).${fmt.ext}`);
+    const file = pickOutput(dir, base, fmt.ext, live, !!job.opts.replace);
     job.output = file;
     job.outputRel = handle.relativize(file);
     job.tmpOutput = file.replace(/\.(\w+)$/, '.part.$1');
@@ -1049,7 +1069,7 @@ export class RenderManager {
     for (const item of t.chunk.mediaItems || []) {
       if (item.type !== 'video') continue;
       const meta = this.media.get(t.handle.id, item.id)?.meta;
-      files[item.id] = { file: this.mediaFile(t, item.id), hw: decodePlan(t.spec, { ...item, hasAlpha: !!meta?.alpha, pixFmt: meta?.pixFmt }) };
+      files[item.id] = { file: this.mediaFile(t, item.id), hw: decodePlan(t.spec, { ...item, hasAlpha: !!meta?.alpha, pixFmt: meta?.pixFmt, rotation: meta?.rotation ?? item.rotation }), gamut: wideGamut(meta) };
     }
     return { port, fps: t.fps, files, threads: t.decodeThreads, priority: perf().priority };
   }
@@ -1120,8 +1140,8 @@ export class RenderManager {
         s?.kill();
         const item = t.kind === 'still' ? null : t.chunk.mediaItems?.find((x) => x.id === msg.mediaId);
         const meta = this.media.get(t.handle.id, msg.mediaId)?.meta;
-        const hw = item ? decodePlan(t.spec, { ...item, hasAlpha: !!meta?.alpha, pixFmt: meta?.pixFmt }) : null;
-        s = new DecodeStream({ ffmpeg: FFMPEG, priority: perf().priority, file: this.mediaFile(t, msg.mediaId), srcStart: msg.srcStart, speed: msg.speed || 1, fps: t.fps, w: msg.w, h: msg.h, crop: Array.isArray(msg.crop) ? msg.crop : null, threads: t.decodeThreads, hw });
+        const hw = item ? decodePlan(t.spec, { ...item, hasAlpha: !!meta?.alpha, pixFmt: meta?.pixFmt, rotation: meta?.rotation ?? item.rotation }) : null;
+        s = new DecodeStream({ ffmpeg: FFMPEG, priority: perf().priority, file: this.mediaFile(t, msg.mediaId), srcStart: msg.srcStart, speed: msg.speed || 1, fps: t.fps, w: msg.w, h: msg.h, crop: Array.isArray(msg.crop) ? msg.crop : null, threads: t.decodeThreads, hw, gamut: wideGamut(meta) });
         w.streams.set(msg.key, s);
       }
       s.get(msg.index).then((buf) => {
@@ -1311,8 +1331,7 @@ export class RenderManager {
     } else {
       base = outputBase(job.opts.name, spec.ext) || sanitizeFolderName(`${seq.name} ${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`);
     }
-    let file = path.join(renders, `${base}.${spec.ext}`);
-    for (let i = 2; fs.existsSync(file) || live.some((j) => j.output === file); i++) file = path.join(renders, `${base} (${i}).${spec.ext}`);
+    const file = pickOutput(renders, base, spec.ext, live, !!job.opts.replace);
     job.output = file;
     job.outputRel = handle.relativize(file);
     job.tmpOutput = file.replace(/\.(\w+)$/, '.part.$1');
@@ -1405,7 +1424,6 @@ export class RenderManager {
     job.resolveDone(job);
     budget.workChanged();
     if (job.kind === 'video') this.onExport?.(job.projectId);
-    try { this.onFinished?.(job); } catch (err) { console.warn('[render] onFinished:', err.message); }
   }
 
   shutdown() {

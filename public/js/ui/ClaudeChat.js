@@ -434,7 +434,6 @@ function McpSwitch({ pid, info, busy, running }) {
 // every chat.
 function AutoCompactSwitch({ info }) {
   const on = useStore(app, (x) => x.server?.chatAutoCompact !== false);
-  if (info?.agent === 'codex') return null;
   const flip = async () => {
     try {
       await post('/api/settings', { chatAutoCompact: !on });
@@ -450,7 +449,11 @@ function AutoCompactSwitch({ info }) {
 // The tools list: every MCP server (claude.ai connectors and Claude Code's own), skill and plugin, each on or off
 // for every chat on this Claude account (each account has its own list). MCP servers change at once; skills and plugins when the chat starts again (an idle chat on screen
 // restarts on the same conversation when the list closes).
-const acctName = (dir) => { const m = /[\\/]\.claude(?:[-_.](.+))?$/.exec(String(dir || '')); return m ? (m[1] ? `the ${m[1]} account` : 'the default account') : 'this account'; };
+const acctName = (dir) => {
+  const c = /[\\/]\.codex(?:[-_.](.+))?$/.exec(String(dir || ''));
+  if (c) return c[1] ? `the Codex ${c[1]} account` : 'the default Codex account';
+  const m = /[\\/]\.claude(?:[-_.](.+))?$/.exec(String(dir || '')); return m ? (m[1] ? `the ${m[1]} account` : 'the default account') : 'this account';
+};
 function ToolsDialog({ close, pid, info, running, busy }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState(null);
@@ -476,7 +479,7 @@ function ToolsDialog({ close, pid, info, running, busy }) {
     <div class="cc-tools-head"><b>${title}</b><span class="muted">${items.filter((x) => x.on).length} of ${items.length} on</span></div>
     ${hint ? html`<div class="muted cc-tools-hint">${hint}</div>` : null}
     ${items.filter(match).map((x) => html`<div class="cc-tools-row" key=${x.source || x.name}>
-      <div class="cc-tools-name"><span>${x.name}</span>${kind === 'mcp' && x.on ? html`<span class="muted">${x.status === 'connected' ? (x.tools != null ? ` · ${x.tools} tools` : ' · connected') : ` · ${x.status}`}</span>` : null}
+      <div class="cc-tools-name"><span>${x.name}</span>${kind === 'mcp' && x.on ? html`<span class="muted">${x.status === 'connected' ? (x.tools != null ? ` · ${x.tools} tools` : ' · connected') : x.status === 'enabled' ? '' : ` · ${x.status}`}</span>` : null}
         ${x.description ? html`<div class="muted cc-tools-desc">${x.description}</div>` : null}</div>
       <${Toggle} checked=${x.on} onChange=${(v) => flip(kind, kind === 'plugins' ? x.source : x.name, v)} />
     </div>`)}
@@ -484,7 +487,9 @@ function ToolsDialog({ close, pid, info, running, busy }) {
   </div>`;
   return html`<${Modal} title="Chat tools" onClose=${done} width=${520} class="cc-tools"
     footer=${html`<span class="muted" style=${{ marginRight: 'auto' }}>For every chat on ${acctName(data?.account)}</span><button class="btn btn-primary" onClick=${done}>Done</button>`}>
-    ${err ? html`<div class="error-box">${err}</div>` : !data ? html`<div class="muted"><span class="spinner spinner-xs"></span> Asking Claude what it has…</div>` : html`
+    ${err ? html`<div class="error-box">${err}</div>` : !data ? html`<div class="muted"><span class="spinner spinner-xs"></span> Asking ${info?.agent === 'codex' ? 'Codex' : 'Claude'} what it has…</div>` : data.agent === 'codex' ? html`
+      <input class="text-input" placeholder="Filter" value=${q} onInput=${(e) => setQ(e.target.value)} />
+      ${section('MCP servers and ChatGPT apps', 'mcp', data.mcp, "From the next message. Set up in this Codex account's own settings (codex mcp add); switching one off here leaves those settings as they are.")}` : html`
       ${!data.running ? html`<div class="muted cc-tools-hint">Start the chat to see everything it has; what you turned off is listed.</div>` : null}
       <input class="text-input" placeholder="Filter" value=${q} onInput=${(e) => setQ(e.target.value)} />
       ${section('MCP servers and connectors', 'mcp', data.mcp, 'Changes at once. Claude Code keeps it for this project folder, as /mcp does in a terminal.')}
@@ -534,7 +539,7 @@ export function Context({ info, busy, running, onCompact, onNew, who = 'Claude' 
   const n = info?.context;
   if (!n) return null;
   const win = info.contextWindow ? ` of ${tokens(info.contextWindow)}` : '';
-  const tip = codex ? `This chat is ${tokens(n)} tokens long${win}. Codex re-reads the whole chat on every step, so each step now uses about that much of your usage limit; Codex compacts it by itself when it gets close to the limit. New chat starts fresh.`
+  const tip = codex ? `This chat is ${tokens(n)} tokens long${win}. Codex re-reads the whole chat on every step, so each step now uses about that much of your usage limit. Compact replaces the chat with a short summary; New chat starts fresh.`
     : `This chat is ${tokens(n)} tokens long${win}. Claude re-reads the whole chat on every step, so each step now uses about that much of your usage limit. Compact replaces the chat with a short summary; New chat starts fresh.`;
   // Cache: after each step the API keeps the chat cached for a while (1 hour for Claude Code), and re-reading a
   // cached chat costs about a tenth. Once that runs out, the next message sends the whole chat again at full price.
@@ -545,15 +550,15 @@ export function Context({ info, busy, running, onCompact, onNew, who = 'Claude' 
   const cacheTip = warm
     ? `Cache warm: Claude re-reads this chat at about a tenth of the normal cost. It stays warm for ${Math.round(ttl / 60000)} min after each step${busy ? '' : ` (about ${mins} min left)`}.`
     : `Cache cold: it's been over ${Math.round(ttl / 60000)} min since the last step, so your next message sends the whole chat (about ${tokens(n)} tokens) again at full price. Compact or start a new chat if you're moving on to something else.`;
-  const cold = !codex && !warm && info.lastCallAt && n >= COLD_WARN;
+  const cold = !warm && info.lastCallAt && n >= COLD_WARN;
   const level = n >= CONTEXT_HIGH ? 'is-high' : n >= (warm ? WARM_WARN : COLD_WARN) ? 'is-mid' : '';
   const actions = html`
-      ${codex ? null : html`<button class="link-btn" disabled=${busy || !running} title=${!running ? 'The chat has ended: start a new one' : busy ? `Wait for ${who} to finish, or press Esc` : 'Replace the chat with a short summary and keep going'} onClick=${onCompact}>Compact</button>`}
+      ${html`<button class="link-btn" disabled=${busy || !running} title=${!running ? 'The chat has ended: start a new one' : busy ? `Wait for ${who} to finish, or press Esc` : 'Replace the chat with a short summary and keep going'} onClick=${onCompact}>Compact</button>`}
       <button class="link-btn" title="Start a fresh chat for the next task" onClick=${onNew}>New chat</button>`;
   return html`<div class="cc-limits cc-context">
     <div class=${`cc-limit ${level}`} title=${tip}>
       <span>Chat size</span><span class="cc-limit-bar"><i style=${{ width: `${Math.min(100, (n / CONTEXT_HIGH) * 100)}%` }}></i></span><span>${tokens(n)}</span></div>
-    ${!codex && (info.lastCallAt || busy) ? html`<div class=${`cc-limit cc-cache ${warm ? 'is-warm' : 'is-cold'}`} title=${cacheTip}>
+    ${(info.lastCallAt || busy) ? html`<div class=${`cc-limit cc-cache ${warm ? 'is-warm' : 'is-cold'}`} title=${cacheTip}>
       <i class="cc-cache-dot"></i><span>${warm ? `Cache warm${busy ? '' : ` · ${mins < 60 ? `${mins}m` : '1h'} left`}` : 'Cache cold'}</span></div>` : null}
     ${cold ? html`<div class="cc-context-msg" title=${cacheTip}>Next message re-sends all ${tokens(n)} at full price.${actions}</div>`
       : level ? html`<div class="cc-context-msg" title=${tip}>${level === 'is-high' ? 'Very long chat: every step is expensive.' : 'Long chat: steps are getting expensive.'}${actions}</div>` : null}
@@ -1037,7 +1042,7 @@ Output: ${u.output.toLocaleString()} (Claude's writing and thinking)`;
         <div class="cc-foot-side">
           <div class="cc-foot-row">
             <${McpSwitch} pid=${pid} info=${info} busy=${busy} running=${running} />
-            ${info?.agent !== 'codex' ? html`<button class="cc-tools-btn" title="Choose which MCP servers, connectors, skills and plugins the chat may use" onClick=${() => openDialog(ToolsDialog, { pid, info, running, busy })}><${Icon} name="sliders" size=${13} /></button>` : null}
+            <button class="cc-tools-btn" title=${info?.agent === 'codex' ? 'Choose which MCP servers and ChatGPT apps Codex may use' : 'Choose which MCP servers, connectors, skills and plugins the chat may use'} onClick=${() => openDialog(ToolsDialog, { pid, info, running, busy })}><${Icon} name="sliders" size=${13} /></button>
           </div>
           <${AutoCompactSwitch} info=${info} />
         </div>

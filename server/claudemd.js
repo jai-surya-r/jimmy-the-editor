@@ -18,8 +18,8 @@ export function managedBlock(dir, agent = 'claude') {
 
 This folder is a video-editing project for **Jimmy - The Editor** ("Jimmy"), the user's local video editor (\`vedit\` finds it).
 The user watches the timeline and the preview live: when you save \`project.json\` the editor reloads it within a
-second, and changes the user makes in the editor are written back here. **Re-read \`project.json\` right before
-editing** — the user may have changed it since you last looked.
+second, and changes the user makes in the editor are written back here. **Re-read the part of \`project.json\` you
+change right before changing it** (the user may have changed it since you last looked): those lines, not the whole file.
 
 ## Files
 | path | contents |
@@ -55,7 +55,10 @@ Only in a Claude session started outside the editor run \`${cli} <command>\` fro
 - \`vedit render [--seq <id>] [--range 5-12.5]\` — export a quick review MP4; it becomes a new review version. The editor
   pre-renders the sequences the user turned pre-rendering on for, so this is full quality when that is ready and a quicker **draft** otherwise.
   A draft is the sequence's size at a low bitrate; that is automatic, never ask for more.
-  Always render this way. Only add \`--final\` (always full quality, can be slow) when the user explicitly asks for a final/high-quality export
+  Always render this way. Only add \`--final\` (always full quality, can be slow) when the user explicitly asks for a final/high-quality export.
+  **Never render or export unless the user asks for it in so many words** (render, export, a version to review, a file):
+  not after an edit, not after fixing review comments, not when a task is finished. Check your work with \`vedit frame\`
+  instead and say it is ready; the user exports when they want to
 - \`vedit comments [--open] [--version v3]\` — review comments with timecodes
 - \`vedit reply <commentId> "text" [--resolve]\` — answer and/or resolve a review comment. Keep a reply to one short line
   (e.g. "Trimmed the pause, title moved up"), never paragraphs
@@ -82,7 +85,7 @@ to one sequence: the user's messages about that sequence and its review comments
   right after creating or choosing it.
 - A message that starts with a \`<jimmy-sequence>\` note comes to a chat linked to that sequence: change **only that
   sequence** in project.json (adding media to the bin is fine) and leave every other sequence exactly as it is — other
-  chats are editing them at the same time. Re-read project.json right before each edit, and use small Edits, never a full rewrite.
+  chats are editing them at the same time. Re-read the lines you change right before each edit, and use small Edits, never a full rewrite.
 - In a linked chat, \`vedit status\`, \`vedit frame\`, \`vedit render\` and \`vedit comments\` default to the linked sequence
   (\`--seq <id>\` or \`--all\` for others).
 
@@ -96,6 +99,19 @@ changing a composition** — it has the authoring rules (params, virtual time, a
   (scripts, cut-outs, chosen reference frames, data files) live in ${rel(L.motion)}/ — never only in a temp folder, which is
   wiped and invisible to the next chat. Only re-downloadable things (reference videos, model weights, Python environments) may stay in temp.
 - Never render HTML to video or stills yourself: add it with \`vedit motion new\`, so it stays editable and re-renders on change.
+- **Basic animations: build them in the Motion tab's style**, so the user can adjust them there (it works on the page's own
+  elements). Titles, lower thirds, captions, callouts, simple shapes, logo or text reveals: text as real text elements,
+  shapes as HTML/SVG elements with a readable class or id, every text and colour as a declared param, sizes/positions/timings
+  as top-level constants or CSS variables, animation with CSS / Web Animations / GSAP.
+- **Complex ones: take full control.** Particles, 3D, simulations, generative art, data-driven charts, shaders: use whatever
+  the piece needs (canvas, WebGL, three.js, p5, D3, Lottie, any library from the allowed CDNs, per-frame code). Still put
+  its texts and colours in declared params and its main numbers in top-level constants, so the simple changes stay easy.
+
+## Keep the edit editable
+- Do on the timeline what the timeline can do: cuts, text clips, solids, images, transforms, keyframes, transitions, effects,
+  LUTs, adjustment layers, nested sequences. The user changes those in the Inspector and on the timeline.
+- Never bake changes into new media files (ffmpeg re-encodes, burned-in text, pre-composited clips, frames made into a video):
+  the user can't adjust them afterwards. Make new media only when nothing in the editor can do it (and say why).
 
 ## project.json essentials
 - Times are **seconds**. \`start\`/\`duration\` are timeline time; \`in\` is the source in-point; \`speed\` (default 1):
@@ -170,14 +186,19 @@ far more of their usage limit than a short one.
 - Check the frames that can actually show a problem (the cut, the title, the changed clip), not every second of the timeline.
 - Change existing files with small Edits instead of writing them out again in full: a rewritten file stays in the chat too.
 - Don't print whole files or long logs when a few lines answer the question (\`vedit status\`, \`--seq\`, grep, tail).
+- **project.json:** \`vedit status\` is the overview. To change something, find it by its id or name (grep with line
+  numbers) and read just those lines; read the whole file at most once in a task, never again before every edit.
+- Run ffmpeg and ffprobe quietly (\`-hide_banner -loglevel error -nostats\`; ffprobe \`-v error\`): their logs fill the chat.
+- Don't analyse sound with scripts of your own (waveforms, numpy, speech-to-text) when \`vedit transcript\` answers it.
+- A timeline edit goes straight there: the lines to change, the edit, one \`vedit frame\` call with the times that show it.
+  Don't look through the project's folders, footage or documents unless the task needs them.
 
 ## Working with the user
 - "This clip" / "here" → read \`${ui}\` (current sequence, playhead time, selected clip ids).
 - After an edit, check it visually: \`vedit frame <t>\` and Read the PNG.
 - Review feedback: \`vedit comments --open\` → fix each note (comment \`t\` is seconds in that version = sequence time) →
-  \`vedit reply <id> "what changed, in one short line" --resolve\` → \`vedit render\` to publish a new version.
-  Exception: a **timeline round** (\`vedit comments\` says so) has no video: the user reviews the live timeline, so
-  check each fix with \`vedit frame <t>\` and never render afterwards; just say when every comment is resolved.
+  \`vedit reply <id> "what changed, in one short line" --resolve\` → when every comment is resolved, say so. **Don't render**
+  a new version afterwards unless the user asks for one (a timeline round has no video at all: the user reviews the live timeline).
 ${agent === 'codex' ? CODEX_NOTES : ''}${END}`;
 }
 
@@ -191,8 +212,13 @@ This file names Claude Code's tools. Yours: **Read the PNG** = open it with your
   PNGs. Never build frames or contact sheets yourself from the editor's folders (its data folder, \`.claude-edit/\`, caches).
 - Timeline facts: \`vedit status\` (\`--seq <id>\`) before writing scripts that parse project.json; words and timing:
   \`vedit transcript <media id>\` before cutting audio out to listen.
-- Change project.json with apply_patch on the few lines that change, right after re-reading them. Don't write scripts that
-  rewrite the file: the user and the editor change it at the same time.
+- Change project.json with apply_patch on the few lines that change, right after reading just those lines:
+  \`Select-String -Path project.json -Pattern '<id>'\` gives their line numbers, then
+  \`Get-Content project.json | Select-Object -Skip <line - 5> -First 40\`. Never print the whole file (\`Get-Content -Raw\`)
+  to find something. Don't write scripts that rewrite the file: the user and the editor change it at the same time.
+- Motion graphics: run \`vedit guide motion\` once in a chat, before your first motion graphic (not again for each
+  change), and follow the basic / complex rule above and "Keep the edit
+  editable" exactly as Claude does: the user must be able to adjust your work the same way.
 - \`vedit link\` is for Claude's chats; you don't need it. Everything else in this file applies to you.
 `;
 
@@ -233,6 +259,14 @@ composition as a source file in the project so it can be changed and re-rendered
   \`"motion": { "src", "params", "duration", "width", "height", "fps" }\` — edit \`params\`/\`duration\` there or via \`vedit motion set\`, never its \`path\`.
   A \`"edit"\` block there holds the user's own Motion-tab changes, applied on top of the page (elements by CSS selector,
   constants by name): leave it alone, and if you restructure the page, tell the user those tweaks may need redoing.
+- **Basic animations** (titles, lower thirds, captions, callouts, simple shapes, text or logo reveals): make them adjustable
+  in the Motion tab, which works on the page as written: real DOM/SVG elements (text as text) with a readable class or id
+  each, not one canvas; texts and colours as params; sizes, positions and timings as top-level constants
+  (\`const TITLE_Y = 420;\`) or CSS variables; animation as CSS / Web Animations / GSAP (their timings are editable) rather
+  than values computed inside an onSeek or requestAnimationFrame function.
+- **Complex ones** (particles, 3D, simulations, generative art, data-driven charts, shaders): full control, any framework
+  from the allowed CDNs (three.js, p5, D3, Lottie, PixiJS…), canvas/WebGL and per-frame code are fine. Keep their texts and
+  colours as params and their main numbers as top-level constants all the same.
 - Change an existing composition with small Edits, never by rewriting the whole file. Keep the HTML, its local assets and the
   scripts/files used to make them in \`${rel(L.motion)}/\`${L.template ? '' : ' (subfolders are fine)'}, not in a temp folder.
 - Several stills in one call (\`vedit motion frame <id> 0.5 2 4\`) cost one step instead of three.`;

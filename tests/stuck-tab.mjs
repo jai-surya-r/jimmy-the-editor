@@ -3,7 +3,7 @@
 //   JIMMY_APP=electron node tests/stuck-tab.mjs
 import fs from 'node:fs';
 import path from 'node:path';
-import { startServer, api, WORK, PORT } from './lib/server.mjs';
+import { startServer, api, WORK, PORT, APP_DATA } from './lib/server.mjs';
 
 if (process.env.JIMMY_APP !== 'electron') { console.error('run with JIMMY_APP=electron'); process.exit(1); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -11,7 +11,7 @@ let failed = 0;
 const ok = (c, m) => { console.log(`  ${c ? 'ok  ' : 'FAIL'}  ${m}`); if (!c) failed++; };
 const DEBUG_PORT = 9349;
 const DIR = path.join(WORK, 'stuck-tab');
-const CONFIG = path.join(WORK, 'app-data', 'config.json');
+const CONFIG = path.join(APP_DATA, 'config.json');
 fs.rmSync(DIR, { recursive: true, force: true });
 fs.mkdirSync(DIR, { recursive: true });
 const doc = (name) => JSON.stringify({ format: 'claude-edit/1', name, settings: {}, folders: [], media: [], sequences: [{ id: 's1', name: 'Seq', width: 1920, height: 1080, fps: 30, tracks: [{ id: 'v1', kind: 'video' }, { id: 'a1', kind: 'audio' }], clips: [] }] }, null, 2);

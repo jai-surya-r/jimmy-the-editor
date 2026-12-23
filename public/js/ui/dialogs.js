@@ -12,7 +12,6 @@ import { openStorage } from './storage.js';
 import { openShortcuts } from './shortcuts.js';
 import { openAccounts } from './accounts.js';
 import { openCodexAccounts } from './codexaccounts.js';
-import { openPhone } from './phone.js';
 import { SetupDialog, startTour } from './welcome.js';
 
 // ------------------------------------------------------------------ prompt / confirm
@@ -62,6 +61,15 @@ function ConfirmDialog({ close, title, body, okLabel = 'OK', danger = true }) {
   </${Modal}>`;
 }
 export const confirmDialog = (title, body, okLabel, danger = true) => openDialog(ConfirmDialog, { title, body, okLabel, danger });
+
+// Export: the file name is taken in that folder → 'replace' | 'keep' (saved as "<name> (1)") | false (cancel)
+function ReplaceDialog({ close, file }) {
+  return html`<${Modal} title="That file already exists" onClose=${() => close(false)} width=${440}
+    footer=${html`<${Button} onClick=${() => close(false)}>Cancel</${Button}><${Button} onClick=${() => close('keep')}>Don't replace</${Button}><${Button} kind="danger" onClick=${() => close('replace')}>Replace</${Button}>`}>
+    <p class="dialog-text"><b>${file}</b> is already in this folder. Do you want to replace it?</p>
+    <p class="dialog-text muted">Don't replace keeps it and saves the new export next to it, with a number in brackets.</p>
+  </${Modal}>`;
+}
 
 // ------------------------------------------------------------------ new sequence / sequence settings
 
@@ -244,7 +252,7 @@ export function ExportDialog({ close, tab, init }) {
   const canReview = format === 'h264' && o.container !== 'mov';
   const badRate = byRate && !(+o.mbps > 0);
   // File name: the name the server would give it, until the person types their own (null = that default). The server
-  // never writes over a file: if the name is taken, the export is saved as "<name> (2)".
+  // asks first when the name is taken in that folder: Replace, or Don't replace (saved as "<name> (1)").
   const ext = audioOnly ? (AUDIO_EXPORTS.find((a) => a.value === audioFmt)?.label.match(/\(\.(\w+)\)/)?.[1] || 'm4a') : mov ? 'mov' : 'mp4';
   const nextVersion = 1 + Math.max(0, ...((tab.store.get().reviews?.versions || []).filter((v) => v.sequence === seqId).map((v) => v.number || 0)));
   const defaultName = !seq ? '' : audioOnly ? `${seq.name} audio` : canReview && addVersion ? `${seq.name} v${nextVersion}` : `${seq.name} ${stamp}`;
@@ -257,10 +265,19 @@ export function ExportDialog({ close, tab, init }) {
       tab.ui.set({ exportFormat: format, ...(audioOnly ? { exportAudioFormat: audioFmt } : { exportOpts: o }) });
       const a = audio === 'none' ? { codec: 'none' } : audio.startsWith('aac') ? { codec: 'aac', kbps: +audio.slice(3) } : { codec: audio };
       // only a name the person typed goes to the server; the default is worked out there, as before
-      const fileName = name != null && name.trim() && name.trim() !== defaultName ? name.trim() : undefined;
-      const r = await post(`/api/p/${tab.projectId}/render`, audioOnly ? { sequenceId: seqId, audio: audioFmt, range: rangeOut, outDir, name: fileName }
+      let fileName = name != null && name.trim() && name.trim() !== defaultName ? name.trim() : undefined;
+      // a file of that name in that folder already: Replace it, or Don't replace (saved as "<name> (1)"), or Cancel
+      let replace = false;
+      const there = shownName.trim() ? await post(`/api/p/${tab.projectId}/render/exists`, { name: shownName.trim(), ext, outDir }).catch(() => null) : null;
+      if (there?.exists) {
+        const choice = await openDialog(ReplaceDialog, { file: there.file });
+        if (!choice) { setBusy(false); return; }
+        fileName = shownName.trim();
+        replace = choice === 'replace';
+      }
+      const r = await post(`/api/p/${tab.projectId}/render`, audioOnly ? { sequenceId: seqId, audio: audioFmt, range: rangeOut, outDir, name: fileName, replace }
         : {
-          sequenceId: seqId, name: fileName, quality: lossy && !byRate ? quality : 'high', format, scale, range: rangeOut, addVersion: canReview && addVersion, outDir,
+          sequenceId: seqId, name: fileName, replace, quality: lossy && !byRate ? quality : 'high', format, scale, range: rangeOut, addVersion: canReview && addVersion, outDir,
           rate: byRate ? { mbps: +o.mbps, cbr: !!o.cbr } : null, container: lossy ? o.container : null,
           fps: o.fps === 'match' ? null : +o.fps, audioOut: { ...a, rate: o.sampleRate },
         });
@@ -618,9 +635,6 @@ export function SettingsDialog({ close, init }) {
         <${Segmented} value=${String(perf.jobs)} onChange=${(v) => setPerf({ ...perf, jobs: Number(v) })} options=${['1', '2', '3', '4'].map((v) => ({ value: v, label: v }))} />
       </label>
       <div class="dialog-hint">Proxies, thumbnails, waveforms and exports run as separate processes spread over these cores. Low priority keeps the editor and the rest of the laptop responsive while they work; Normal finishes exports faster.</div>
-      <div class="field"><span>Phone</span>
-        <div class="field-row" style=${{ gap: '8px', alignItems: 'center' }}><${Button} icon="phone" onClick=${() => { const back = stepAside(); close(null); openPhone(back); }}>Phone…</${Button}>
-        <span class="muted">Messages on your phone when an export is done or Claude finishes or needs you</span></div></div>
       <div class="field"><span>Keyboard shortcuts</span>
         <div class="field-row" style=${{ gap: '8px', alignItems: 'center' }}><${Button} icon="keyboard" onClick=${() => { const back = stepAside(); close(null); openShortcuts(back); }}>Keyboard shortcuts…</${Button}>
         <span class="muted">Every key, laid out like Premiere's shortcut map</span></div></div>

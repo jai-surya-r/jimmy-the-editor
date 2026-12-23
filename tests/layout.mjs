@@ -112,6 +112,33 @@ try {
     notify('Chat "Make a 30-second cut for Instagram Reels with captions" needs your answer', 'claude', { action: { label: 'Open', run: () => {} }, timeout: 600000 });
   });
   await toasts();
+  // the background-work list in tabs: Videos, Graphics, Proxies, each with its pending count; the icon shows the total
+  await page.call(async () => {
+    const { app } = await import('/js/core/app.js');
+    app.set({ motionStack: [{ key: 'g1', name: 'Lower third', project: 'Golden test project', state: 'rendering', progress: 0.3 }, { key: 'g2', name: 'Title', project: 'Golden test project', state: 'queued', progress: 0 }],
+      proxyQueue: [{ key: 'p1', name: 'A001.mov', project: 'Golden test project', state: 'queued', progress: 0 }] });
+  });
+  await sleep(300);
+  await page.call(() => { document.querySelector('.jobs-btn')?.click(); });
+  await sleep(300);
+  const tabsNow = () => page.call(() => ({
+    badge: document.querySelector('.activity-badge')?.textContent,
+    tabs: [...document.querySelectorAll('.jobs-tab')].map((b) => `${b.dataset.kind}:${b.querySelector('.jobs-tab-count')?.textContent || 0}${b.classList.contains('is-active') ? '*' : ''}`).join(' '),
+    heads: [...document.querySelectorAll('.jobs-pop .jobs-section-head b')].map((b) => b.textContent).join(','),
+  }));
+  let tb = await tabsNow();
+  ok(tb.badge === '4' && tb.tabs === 'video:1* graphic:2 proxy:1' && tb.heads === 'Exports', `the list opens on Videos, a count on each tab, the total on the icon (${tb.badge}; ${tb.tabs}; ${tb.heads})`);
+  await page.call(() => document.querySelector('.jobs-tab[data-kind=graphic]').click());
+  await sleep(200);
+  tb = await tabsNow();
+  ok(/graphic:2\*/.test(tb.tabs) && tb.heads === 'Motion graphics', `Graphics shows only the motion graphics (${tb.heads})`);
+  await page.call(() => document.querySelector('.jobs-tab[data-kind=proxy]').click());
+  await sleep(200);
+  tb = await tabsNow();
+  ok(/proxy:1\*/.test(tb.tabs) && tb.heads === 'Proxies', `Proxies shows only the proxies (${tb.heads})`);
+  await page.call(() => { document.querySelector('.jobs-btn')?.click(); });
+  await sleep(200);
+  await page.call(async () => { const { app } = await import('/js/core/app.js'); app.set({ motionStack: [], proxyQueue: [] }); });
   const shot = async (n) => fs.writeFileSync(path.join(OUT, `${n}.png`), Buffer.from((await page.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
 
   for (const [w, h] of SIZES) {

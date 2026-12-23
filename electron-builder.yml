@@ -24,7 +24,7 @@ files:
   - luts/**
   - LICENSE
   - THIRD_PARTY.md
-  # the bundled LGPL ffmpeg for the platform being built (npm run fetch-ffmpeg); missing on macOS for now
+  # the bundled LGPL ffmpeg for the platform being built (npm run fetch-ffmpeg)
   - vendor/ffmpeg/${platform}-${arch}/**
 win:
   icon: build/icon.png

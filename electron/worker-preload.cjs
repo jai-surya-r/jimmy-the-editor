@@ -20,6 +20,7 @@ function streamFor(o) {
     s = new DecodeStream({
       ffmpeg, file: String(o.file), srcStart: +o.srcStart || 0, speed: +o.speed || 1, fps: +o.fps, w: o.w | 0, h: o.h | 0,
       crop: Array.isArray(o.crop) ? o.crop.map((v) => v | 0) : null, threads: o.threads | 0 || 2, hw: o.hw || null, priority: o.priority,
+      gamut: o.gamut && typeof o.gamut === 'object' ? { range: o.gamut.range === 'pc' ? 'pc' : 'tv' } : null,
     });
     streams.set(o.key, s);
   }

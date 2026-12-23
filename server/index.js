@@ -14,8 +14,9 @@ import { projectChats, renameChat, moveChatName, adoptChats, chatName } from './
 import { codexChats, codexHome } from './codex.js';
 import { listCodexProfiles, listCodexAccounts, addCodexProfile, removeCodexProfile, codexSignOut, startCodexLoginFor, getCodexLogin, cancelCodexLogin, cancelAllCodexLogins, knownCodexProfile } from './codexaccounts.js';
 import { ChatManager, migrateChatOff } from './chats.js';
+import { roundFile, startRound } from './rounds.js';
 import { chatLinks, freshSequences, linkedSequence, setChatLink, moveChatLink, healChatLinks } from './chatlinks.js';
-import { RenderManager } from './render.js';
+import { RenderManager, exportExists } from './render.js';
 import { PrerenderManager } from './prerender.js';
 import { listSnapshots, takeSnapshot, restoreSnapshot } from './snapshots.js';
 import { getTranscript, saveTranscript } from './transcripts.js';
@@ -24,8 +25,6 @@ import { agentStatus, installAgent, installJob, makeGlobal, startCodexLogin, cod
 import { aeCall, aeLive } from './aehost.js';
 import { missingMedia, relinkMedia } from './relink.js';
 import { listAccounts, addProfile, removeProfile, startLogin, getLogin, sendLoginCode, cancelLogin, cancelAllLogins, signOut } from './accounts.js';
-import { initPhone, phoneState, setPhone, setRemote, remoteState, checkRelay, pairPhone, phonesOf, removePhone, forgetBox, testPhone, phoneNotify, connectorFor, removeConnector, connectorAll, removeConnectorAll, accountKey, accountLabel, shareFile } from './phone.js';
-import { createRemote } from './remote.js';
 import { MotionService, MOTION_CDNS, injectRuntime, decodeCfg, readConfigBlock, mergedParams, runtimeFile } from './motion.js';
 import { parseCodeValues, parseCssVars, applyCodeValues } from './motionparse.js';
 import { listKits, createKit, addKitFile, removeKitFile, kitPath, kitLaunch } from './kits.js';
@@ -89,8 +88,6 @@ const chats = new ChatManager({
   // (a chat started for a sequence has no id until its first reply: linkSeq names that sequence till then)
   linkOf: (id, sessionId, linkSeq) => { const h = projects.handles.get(id); return h ? linkedSequence(h, sessionId) || (linkSeq && h.doc?.sequences.find((x) => x.id === linkSeq)) || null : null; },
   // a chat learned its session id: link it if it was started for a sequence, or carry its link over to the new id
-  // messages to the phone (Settings › Phone): Claude needs you, or ended a reply
-  onEvent: (s, kind, info) => remote.chatToPhone(s, kind, info),
   onSession: async (s, prev) => {
     const h = projects.handles.get(s.projectId);
     if (!h) return;
@@ -117,15 +114,6 @@ prerender = new PrerenderManager({
 });
 // one budget for motion graphics, exports, pre-rendering and preview files; it backs off under pressure
 budget.start();
-// remote control (the phone button on the top bar, Settings › Phone): messages to the phone and commands from it; it
-// can turn itself on while you're away from Jimmy, measured by the last click or key
-initPhone({
-  lastInput: () => budget.lastInput,
-  onCommand: (cmd, key) => remote.command(cmd, key),
-  activityOf: (key) => remote.activityOf(key),
-  projectsOf: async (key) => (await projects.list({ all: true })).filter((p) => accountKey(accountFor(p.id)) === key).slice(0, 60).map((p) => ({ id: p.id, name: p.name })),
-  onChange: (state) => emitAll({ type: 'remote', ...state }),
-});
 // the performance recorder (perflog.js): freezes and what was running, in <data>/logs
 perflog.activity = () => {
   const chunks = renders.workers.filter((w) => w.task?.kind === 'chunk');
@@ -178,9 +166,6 @@ budget.onChange((info) => {
   if (info.battery !== onBattery) { onBattery = info.battery; prerender.scheduleAll(); }
 });
 renders.onExport = (projectId) => prerender.schedule(projectId, 500, true); // an export may have rendered chunks too
-// an export finished or failed: a message to the phone paired with the project's Claude account (Settings › Phone),
-// with a share link when the phone or Claude Duet asked for one (server/remote.js)
-renders.onFinished = (job) => { remote.exportFinished(job).catch((err) => console.warn('[remote] export message:', err.message)); };
 // The project list changed (created, opened from a folder, deleted): open Home pages reload it.
 let projectsTimer = null;
 function projectsChanged() {
@@ -215,10 +200,6 @@ function accountFor(id) {
   if (id in acc) return acc[id] || null;
   return getConfig().claudeConfigDir || process.env.CLAUDE_CONFIG_DIR || null;
 }
-// Remote control's work (server/remote.js): commands from the phone and Claude Duet (tasks for Claude, answers, project
-// details, frames, review comments, exports with share links), the messages chats and exports send to the phone, and
-// the phone's Activity list.
-const remote = createRemote({ projects, renders, chats, media, motion, prerender, accountFor, agentFor: (id) => agentFor(id), kitLaunch, phoneNotify, shareFile, accountKey, accountLabel });
 // Codex account per project: a Codex home folder (codexaccounts.js); none chosen: the default for new projects
 // (Settings), else Codex's own default (~/.codex). An account that was removed falls back the same way.
 function codexAccountFor(id) {
@@ -463,22 +444,6 @@ route('POST', '/api/settings', async (req) => {
   }
   return { ok: true };
 });
-
-// ------------------------------------------------------------------ phone (Settings › Phone, server/phone.js)
-route('GET', '/api/phone', async (_req, _p, url) => phoneState({ refresh: url.searchParams.has('refresh') }));
-route('PUT', '/api/phone', async (req) => setPhone(await readJsonBody(req)));
-route('POST', '/api/phone/check', async (req) => checkRelay((await readJsonBody(req)).relay));
-route('POST', '/api/phone/pair', async (req) => pairPhone((await readJsonBody(req)).account || null));
-route('POST', '/api/phone/phones', async (req) => ({ phones: await phonesOf((await readJsonBody(req)).account || null) }));
-route('POST', '/api/phone/test', async (req) => testPhone((await readJsonBody(req)).account || null));
-route('POST', '/api/phone/remove', async (req) => { const b = await readJsonBody(req); return { phones: await removePhone(b.account || null, b.phoneId) }; });
-route('POST', '/api/phone/forget', async (req) => { await forgetBox((await readJsonBody(req)).account || null); return phoneState(); });
-route('GET', '/api/phone/remote', async () => remoteState());
-route('POST', '/api/phone/remote', async (req) => setRemote(!!(await readJsonBody(req)).on));
-// the Claude Duet connector: { url, header, urlWithKey }; all: one for every account (each task runs on its project's
-// account), else the given account's own; fresh: a new key; remove: no connector
-route('POST', '/api/phone/connector', async (req) => { const b = await readJsonBody(req); return b.all ? connectorAll({ fresh: !!b.fresh }) : connectorFor(b.account || null, { fresh: !!b.fresh }); });
-route('POST', '/api/phone/connector/remove', async (req) => { const b = await readJsonBody(req); if (b.all) await removeConnectorAll(); else await removeConnector(b.account || null); return phoneState(); });
 
 route('GET', '/api/projects', async () => ({ projects: await projects.list() }));
 route('POST', '/api/projects', async (req) => {
@@ -989,7 +954,6 @@ route('POST', '/api/p/:id/exports/add', async (req, { id }) => {
 // Timeline review rounds: a version with no video. The Review tab plays the live timeline for it, and its
 // comments sit on the sequence's timecodes. Starting a round saves a copy of the sequence (and the media it
 // uses) so the editor can go back to how it looked; nothing is rendered.
-const roundFile = (h, vid) => path.join(h.layout.files, 'review-rounds', `${String(vid).replace(/[^\w-]/g, '')}.json`);
 // Synchronize… › Audio (server/audiosync.js): for each pair of media, how far the other's sound is from the reference's.
 route('POST', '/api/p/:id/audio-sync', async (req, { id }) => {
   const h = await needProject(id);
@@ -1011,22 +975,7 @@ route('POST', '/api/p/:id/rounds', async (req, { id }) => {
   const seq = h.doc.sequences.find((s) => s.id === body.sequence) || h.doc.sequences[0];
   if (!seq) throw httpError(400, 'No sequence to review');
   // ensure: the Review tab opening a sequence's timeline; reuse its latest round instead of starting another
-  const cur = body.ensure && (h.reviews?.versions || []).filter((v) => v.kind === 'timeline' && v.sequence === seq.id).sort((a, b) => b.number - a.number)[0];
-  if (cur) return { versionId: cur.id };
-  const versionId = uid('v');
-  const used = new Set(seq.clips.map((c) => c.media).filter(Boolean));
-  const snap = { sequence: seq, media: h.doc.media.filter((m) => used.has(m.id)), savedAt: new Date().toISOString() };
-  await fsp.mkdir(path.dirname(roundFile(h, versionId)), { recursive: true });
-  await fsp.writeFile(roundFile(h, versionId), JSON.stringify(snap));
-  await h.mutateReviews((r) => {
-    const n = r.versions.filter((v) => v.sequence === seq.id).reduce((m, v) => Math.max(m, v.number || 0), 0) + 1;
-    r.versions.push({
-      id: versionId, kind: 'timeline', sequence: seq.id, sequenceName: seq.name, number: n, name: `v${n}`,
-      file: '', createdAt: new Date().toISOString(), status: 'in_review',
-      duration: sequenceDuration(seq), start: 0, width: seq.width, height: seq.height, fps: seq.fps || 30, quality: 'timeline',
-    });
-  });
-  return { versionId };
+  return { versionId: await startRound(h, seq, { ensure: !!body.ensure }) };
 });
 route('GET', '/api/p/:id/rounds/:vid', async (_req, { id, vid }) => {
   const h = await needProject(id);
@@ -1046,6 +995,8 @@ route('POST', '/api/p/:id/versions/delete', async (req, { id }) => {
 });
 
 // render / still / jobs
+// Export › File name: is that file there already? (the dialog asks Replace / Don't replace before it starts)
+route('POST', '/api/p/:id/render/exists', async (req, { id }) => exportExists(await needProject(id), await readJsonBody(req)));
 route('POST', '/api/p/:id/render', async (req, { id }) => {
   const h = await needProject(id);
   const body = await readJsonBody(req);

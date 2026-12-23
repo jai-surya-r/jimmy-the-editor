@@ -99,10 +99,10 @@ jobs:
       - name: Server tests (plain Node, Chrome render pages)
         run: >-
           node tests/run-suite.mjs "Server on macOS"
-          tests/mac-disk.mjs tests/scheduler.mjs tests/mac-scheduling.mjs tests/chat-tasks.mjs tests/chat-paths.mjs tests/codex-models.mjs tests/claude-models.mjs tests/codex-accounts.mjs tests/clip-names.mjs
+          tests/mac-disk.mjs tests/scheduler.mjs tests/mac-scheduling.mjs tests/chat-tasks.mjs tests/chat-paths.mjs tests/codex-models.mjs tests/claude-models.mjs tests/codex-accounts.mjs tests/codex-ask.mjs tests/clip-names.mjs
           tests/xml-timecode.mjs tests/xml-import.mjs tests/template-files.mjs tests/proxy-future.mjs tests/export-folder.mjs tests/audio-export.mjs
-          tests/proxy-duplicate.mjs tests/project-close.mjs tests/phone.mjs tests/project-list.mjs "npm run golden" tests/export-options.mjs
-          tests/transcripts.mjs tests/check-image.mjs tests/motion-signature.mjs tests/nest-audio.mjs tests/nest-audio-export.mjs tests/comments-follow.mjs tests/graph-ease.mjs
+          tests/proxy-duplicate.mjs tests/project-close.mjs tests/project-list.mjs "npm run golden" tests/export-options.mjs
+          tests/transcripts.mjs tests/check-image.mjs tests/motion-signature.mjs tests/nest-audio.mjs tests/nest-audio-export.mjs tests/rotated-export.mjs tests/hdr-export.mjs tests/comments-follow.mjs tests/graph-ease.mjs
       - name: Desktop app tests (this repo's Electron)
         if: always()
         env:
@@ -114,7 +114,7 @@ jobs:
           tests/export-name.mjs tests/settings-save.mjs tests/bin-views.mjs tests/organise.mjs
           tests/gap-select.mjs tests/review-clear.mjs tests/snapshots.mjs tests/reframe.mjs tests/sync.mjs
           tests/nest-adjust.mjs tests/chat-stop.mjs tests/chat-speed.mjs tests/claude-priority.mjs tests/step82.mjs tests/layout.mjs
-          tests/heavy-ui.mjs tests/labels-lightbox.mjs tests/welcome.mjs tests/limits-ae.mjs tests/step93.mjs tests/step97.mjs tests/step104.mjs
+          tests/heavy-ui.mjs tests/labels-lightbox.mjs tests/welcome.mjs tests/limits-ae.mjs tests/step93.mjs tests/step97.mjs tests/step104.mjs tests/step125.mjs tests/claude-models.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

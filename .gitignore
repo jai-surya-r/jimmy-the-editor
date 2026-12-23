@@ -20,7 +20,3 @@ tests/golden/text-report.html
 # Claude Code: the shared /mac-check command is committed; personal settings and worktrees are not
 /.claude/settings.local.json
 /.claude/worktrees/
-# phone relay (relay/): wrangler's local state and the deploy script's short-lived key file
-/relay/.wrangler/
-/relay/.secrets.tmp.json
-/relay/.dev.vars

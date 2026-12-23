@@ -1,4 +1,5 @@
 // A stand-in for the `codex` CLI, for tests of Codex in the chat: no Codex is started.
+// - `codex mcp list --json` prints the account folder's mcp.json (none: []).
 // - `codex debug models` prints the catalog in FAKE_CODEX_CATALOG (or the account folder's own catalog.json).
 // - `codex exec [resume <id>] … -` reads the prompt from stdin, appends { args, prompt } to FAKE_CODEX_LOG, writes what
 //   Codex writes to its session file under CODEX_HOME (the meta line, the messages, a token_count with the chat's size
@@ -22,14 +23,20 @@ if (args[0] === 'login') {
   process.stdout.write('Starting local login server on http://localhost:1455.\nIf your browser did not open, navigate to this URL to authenticate:\n\nhttps://auth.example.test/oauth/authorize?fake=1\n');
   setTimeout(() => { fs.writeFileSync(auth, '{"fake":true}'); process.stdout.write('Successfully logged in\n'); process.exit(0); }, 600);
 }
+// `mcp list --json`: the account folder's mcp.json ([{ name, enabled }]), else none
+else if (args[0] === 'mcp' && args[1] === 'list') { const f = path.join(process.env.CODEX_HOME || '.', 'mcp.json'); process.stdout.write(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '[]'); process.exit(0); }
 else if (args[0] === 'logout') { fs.rmSync(auth, { force: true }); process.stdout.write('Successfully logged out\n'); process.exit(0); }
+else if (args[0] === 'app-server') appServer();
 else if (args[0] !== 'exec') process.exit(1);
+else {
+  let prompt = '';
+  process.stdin.on('data', (d) => { prompt += d; });
+  process.stdin.on('end', () => turn({ resume: args[1] === 'resume' ? args[2] : null, prompt, args, out: (o) => process.stdout.write(`${JSON.stringify(o)}\n`) }));
+}
 
-let prompt = '';
-process.stdin.on('data', (d) => { prompt += d; });
-process.stdin.on('end', () => {
-  const resume = args[1] === 'resume' ? args[2] : null;
-  const id = resume || `00000000-fake-4000-8000-${String(Date.now()).slice(-12)}`;
+// one turn: the session file, and the events `codex exec --json` prints (out)
+function turn({ resume, prompt, args, out, newId }) {
+  const id = resume || newId || `00000000-fake-4000-8000-${String(Date.now()).slice(-12)}`;
   if (process.env.FAKE_CODEX_LOG) fs.appendFileSync(process.env.FAKE_CODEX_LOG, `${JSON.stringify({ args, prompt, cwd: process.cwd(), home: process.env.CODEX_HOME || null })}\n`);
   const dir = path.join(process.env.CODEX_HOME, 'sessions', '2026', '12', '15');
   fs.mkdirSync(dir, { recursive: true });
@@ -53,7 +60,6 @@ process.stdin.on('end', () => {
       + item({ type: 'AgentMessage', id: `a${Date.now()}`, content: [{ type: 'Text', text: reply }], phase: 'final_answer' })
       + line('event_msg', { type: 'task_complete' }))
     + line('event_msg', { type: 'token_count', info: { last_token_usage: { input_tokens: 12000, cached_input_tokens: 11000, output_tokens: 345 }, model_context_window: 258400 }, rate_limits: limits }));
-  const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
   if (!resume) out({ type: 'thread.started', thread_id: id });
   out({ type: 'turn.started' });
   const cmd = "\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'vedit status'";
@@ -61,4 +67,65 @@ process.stdin.on('end', () => {
   out({ type: 'item.completed', item: { id: 'item_1', type: 'command_execution', command: cmd, aggregated_output: 'ok\n', exit_code: 0, status: 'completed' } });
   out({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: reply } });
   out({ type: 'turn.completed', usage: { input_tokens: 12000, cached_input_tokens: 11000, output_tokens: 345 } });
-});
+}
+
+// `codex app-server` (Jimmy's manual mode): JSON-RPC on stdin/stdout. A turn whose prompt has "ask me" asks approval
+// for its command first (declined: the command doesn't run); the events of turn() become app-server notifications.
+// The log gets the args `codex exec` would have had (resume <thread>, -m, the effort), so tests read both alike.
+function appServer() {
+  let buf = '', thread = null, model = '', next = 1000;
+  const send = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
+  const asks = new Map();
+  const item = (it) => (it.type === 'command_execution' ? { type: 'commandExecution', id: it.id, command: it.command, aggregatedOutput: it.aggregated_output, exitCode: it.exit_code, status: it.status === 'in_progress' ? 'inProgress' : it.status, commandActions: [], cwd: process.cwd() }
+    : it.type === 'agent_message' ? { type: 'agentMessage', id: it.id, text: it.text } : null);
+  const play = async (id, resume, prompt, extra) => {
+    const events = [];
+    turn({ resume, prompt, args: [...args, ...extra], out: (o) => events.push(o), newId: thread });
+    const tid = `turn-${Date.now()}`;
+    send({ id, result: { turn: { id: tid, status: 'inProgress', items: [] } } });
+    for (const e of events) {
+      if (e.type === 'thread.started' || e.type === 'turn.started') continue;
+      if (e.type === 'turn.completed') {
+        send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: tid, tokenUsage: { last: { inputTokens: e.usage.input_tokens, cachedInputTokens: e.usage.cached_input_tokens, outputTokens: e.usage.output_tokens }, total: {} } } });
+        send({ method: 'turn/completed', params: { threadId: thread, turn: { id: tid, status: 'completed', items: [] } } });
+        continue;
+      }
+      let it = item(e.item);
+      if (!it) continue;
+      if (e.type === 'item.started' && it.type === 'commandExecution' && /\bask me\b/.test(prompt)) {
+        send({ method: 'item/started', params: { threadId: thread, turnId: tid, item: it } });
+        const rid = ++next;
+        const decision = await new Promise((r) => { asks.set(rid, r); send({ id: rid, method: 'item/commandExecution/requestApproval', params: { threadId: thread, turnId: tid, itemId: it.id, command: it.command, cwd: process.cwd(), reason: 'Check the project' } }); });
+        if (process.env.FAKE_CODEX_LOG) fs.appendFileSync(process.env.FAKE_CODEX_LOG, `${JSON.stringify({ approval: decision })}\n`);
+        if (!/^accept/.test(decision)) { it = { ...it, status: 'declined', aggregatedOutput: '', exitCode: null }; send({ method: 'item/completed', params: { threadId: thread, turnId: tid, item: it } }); skip = true; }
+        continue;
+      }
+      if (skip && it.type === 'commandExecution') { skip = false; continue; }
+      send({ method: e.type === 'item.started' ? 'item/started' : 'item/completed', params: { threadId: thread, turnId: tid, item: it } });
+    }
+  };
+  let skip = false;
+  process.stdin.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line) continue;
+      const m = JSON.parse(line);
+      if (m.id != null && !m.method) { asks.get(m.id)?.(m.result?.decision || 'decline'); asks.delete(m.id); continue; }
+      const p = m.params || {};
+      if (m.method === 'initialize') send({ id: m.id, result: { userAgent: 'fake', codexHome: process.env.CODEX_HOME } });
+      else if (m.method === 'thread/start') { thread = `00000000-fake-4000-8000-${String(Date.now()).slice(-12)}`; model = p.model || ''; send({ id: m.id, result: { thread: { id: thread } } }); send({ method: 'thread/started', params: { thread: { id: thread } } }); }
+      else if (m.method === 'thread/resume') { thread = p.threadId; model = p.model || ''; send({ id: m.id, result: { thread: { id: thread } } }); }
+      else if (m.method === 'turn/start') {
+        const extra = [...(started ? ['resume', thread] : []), ...(model ? ['-m', model] : []), ...(p.effort ? ['-c', `model_reasoning_effort=${p.effort}`] : [])];
+        play(m.id, started ? thread : null, p.input.map((x) => x.text || '').join(''), extra);
+        started = true;
+      } else if (m.id != null) send({ id: m.id, error: { code: -32601, message: 'fake: not here' } });
+      if (m.method === 'thread/resume') started = true;
+    }
+  });
+  let started = false;
+  process.stdin.on('end', () => process.exit(0));
+}

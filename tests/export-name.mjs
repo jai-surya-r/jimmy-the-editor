@@ -40,7 +40,14 @@ try {
   for (let i = 0; i < 30 && !rv; i++) { rv = ((await api('GET', `/api/p/${id}`)).reviews?.versions || []).find((v) => (v.file || '').endsWith('Client cut — final.mp4')); if (!rv) await sleep(200); }
   ok(rv && rv.number >= 1, `…and it is still a numbered Review version (v${rv?.number})`);
   const b = await exp({ name: 'Client cut — final.mp4', addVersion: false, range: 'inout' });
-  ok(base(b) === 'Client cut — final (2).mp4' && fs.statSync(a.output).size > 0, `the same name again doesn't write over it: ${base(b)}`);
+  ok(base(b) === 'Client cut — final (1).mp4' && fs.statSync(a.output).size > 0, `the same name again doesn't write over it: ${base(b)}`);
+  const ex = await api('POST', `/api/p/${id}/render/exists`, { name: 'Client cut — final', ext: 'mp4', outDir: OUT });
+  const nx = await api('POST', `/api/p/${id}/render/exists`, { name: 'Nothing called this', ext: 'mp4', outDir: OUT });
+  ok(ex.exists === true && ex.file === 'Client cut — final.mp4' && nx.exists === false, `the dialog can ask whether a name is taken (${ex.exists}, ${nx.exists})`);
+  const before = fs.statSync(a.output).mtimeMs;
+  await sleep(50);
+  const r1 = await exp({ name: 'Client cut — final', addVersion: false, range: 'inout', replace: true });
+  ok(r1.status === 'done' && base(r1) === 'Client cut — final.mp4' && fs.statSync(a.output).mtimeMs > before && !fs.existsSync(path.join(OUT, 'Client cut — final (2).mp4')), `replace: true writes over it (${base(r1)})`);
   const c = await exp({ name: 'a/b: c?', addVersion: false, range: 'inout' });
   ok(base(c) === 'a b c.mp4', `characters a file name can't have become spaces (${base(c)})`);
   const d = await exp({ addVersion: false, range: 'inout' });
@@ -86,6 +93,38 @@ try {
   let file = null;
   for (let i = 0; i < 300 && !file; i++) { file = fs.readdirSync(OUT).find((n) => n === 'Typed in the dialog.mp4'); await sleep(200); }
   ok(!!file, `the export is saved under the typed name (${file})`);
+  // the same name again: "That file already exists" → Don't replace (a "(1)" file), then → Replace (written over)
+  const again = async (button) => {
+    await page.call(async (dir) => {
+      const t = window.__jimmy.activeTab();
+      const { ExportDialog } = await import('/js/ui/dialogs.js');
+      const { openDialog } = await import('/js/core/notify.js');
+      openDialog(ExportDialog, { tab: t });
+    }, OUT);
+    await sleep(600);
+    await page.call(() => {
+      const i = [...document.querySelectorAll('.modal .field')].find((x) => x.querySelector('span')?.textContent === 'File name').querySelector('input');
+      i.value = 'Typed in the dialog'; i.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await sleep(150);
+    await page.call(() => [...document.querySelectorAll('.modal button')].find((b) => /^Export (MP4|MOV)$/.test(b.textContent.trim())).click());
+    let asked = null;
+    for (let i = 0; i < 30 && !asked; i++) { asked = await page.call(() => { const m = [...document.querySelectorAll('.modal')].find((x) => /That file already exists/.test(x.textContent)); return m ? m.textContent : null; }); await sleep(100); }
+    if (asked) await page.call((label) => [...document.querySelectorAll('.modal button')].find((b) => b.textContent.trim() === label).click(), button);
+    return asked;
+  };
+  const typed = path.join(OUT, 'Typed in the dialog.mp4');
+  const typedAt = fs.statSync(typed).mtimeMs;
+  const asked1 = await again("Don't replace");
+  ok(/Typed in the dialog\.mp4 is already in this folder/.test(asked1 || ''), `the same name again: "That file already exists. Do you want to replace it?" (${(asked1 || '').slice(0, 80)})`);
+  let one = null;
+  for (let i = 0; i < 300 && !one; i++) { one = fs.existsSync(path.join(OUT, 'Typed in the dialog (1).mp4')); await sleep(200); }
+  ok(one && fs.statSync(typed).mtimeMs === typedAt, "Don't replace: saved as \"Typed in the dialog (1).mp4\", the first one kept");
+  const asked2 = await again('Replace');
+  let replaced = false;
+  for (let i = 0; i < 300 && !replaced; i++) { replaced = fs.statSync(typed).mtimeMs > typedAt; await sleep(200); }
+  await sleep(500);
+  ok(asked2 && replaced && !fs.existsSync(path.join(OUT, 'Typed in the dialog (2).mp4')), 'Replace: the file is written over, no new one');
 } catch (err) {
   console.error(err);
   failed++;

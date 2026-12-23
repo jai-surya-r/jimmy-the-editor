@@ -14,7 +14,8 @@ import path from 'node:path';
 import { sha1, safeJoin, readJsonSafe, readJson } from './util.js';
 import { TRANSITIONS, clipEnd, isVisualClip, videoTracks, DEFAULT_TRANSFORM, DEFAULT_CROP, DEFAULT_EFFECTS, flattenSequence } from '../public/js/core/model.js';
 
-export const CHUNK_VERSION = 3;
+// 4: HDR footage converted to the export's colours (Step 134): chunks rendered faded before it are made again
+export const CHUNK_VERSION = 4;
 // Chunks that no longer match the timeline are kept this long, so undo and A/B changes stay instant.
 export const ORPHAN_GRACE_MS = 30 * 60 * 1000;
 const EPS = 1e-6;

@@ -15,6 +15,23 @@ export function motionPageUrl(projectId, src, cfg) {
 }
 export const isMotion = (m) => !!m?.motion?.src;
 
+// The graphic the Motion tab opens on: a motion-graphic clip the user selected on the timeline, whatever the playhead;
+// else the one under the playhead (the top-most layer when several are); else the one nearest the playhead.
+export function motionForPlayhead(tab) {
+  const seq = tab.seq;
+  if (!seq) return null;
+  const isMo = (c) => c.media && isMotion(tab.mediaById[c.media]);
+  const sel = tab.ui.get().selection || [];
+  const picked = seq.clips.find((c) => sel.includes(c.id) && isMo(c));
+  if (picked) return picked.media;
+  const clips = seq.clips.filter((c) => isMo(c) && c.enabled !== false);
+  if (!clips.length) return null;
+  const t = tab.time.get().t;
+  const layer = (c) => seq.tracks.findIndex((x) => x.id === c.track); // later video tracks are on top
+  const gap = (c) => (t < c.start ? c.start - t : t >= c.start + c.duration ? t - (c.start + c.duration) : 0);
+  return clips.slice().sort((a, b) => gap(a) - gap(b) || layer(b) - layer(a))[0].media;
+}
+
 // ------------------------------------------------------------------ actions
 
 export const motionActions = {

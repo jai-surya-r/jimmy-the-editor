@@ -1,5 +1,5 @@
 // A headless Chrome or Edge (the one exports use, render.js findBrowser) driven over DevTools, for pages that aren't
-// the editor (the phone app the relay serves).
+// the editor.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';

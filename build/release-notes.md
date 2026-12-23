@@ -1,4 +1,18 @@
-A video editor you edit together with Claude. Pick the file for your computer below (under **Assets**).
+A video editor you edit together with Claude or Codex.
+
+**New in 0.1.6**
+
+- **New models appear by themselves**, for Claude and Codex, per account. If Claude Code updates while a chat is open, Jimmy offers to restart it on the new version.
+- **Codex asks first:** in Ask and Edits modes it shows a permission card for each command, instead of running read-only. Its MCP servers, ChatGPT apps and compacting are now controlled from the chat, like Claude's.
+- **Exports:** HDR phone footage keeps the player's colours, rotated phone footage comes out upright, and a taken file name asks Replace or Don't replace. Exports with only text or graphics no longer stop at 99%.
+- **Background work** is sorted into Videos, Graphics and Proxies, with how many are pending.
+- **Editing:** review dots are back on the timeline, and the Motion tab opens the graphic at the playhead.
+- **Agents** take shorter routes, keep simple graphics adjustable in the Motion tab, and export only when you ask.
+- **Removed:** the phone remote control and its relay. Stay on 0.1.5 if you use it.
+
+How everything works: the [README](https://github.com/jai-surya-r/jimmy-the-editor#readme).
+
+Pick the file for your computer below (under **Assets**).
 
 | Computer | File |
 | --- | --- |
@@ -15,7 +29,7 @@ Not sure which Mac you have? Apple menu › **About This Mac**: "Chip: Apple M�
 first time you open it macOS says it can't check it. Click **Done** (not Move to Trash), then go to **System Settings ›
 Privacy & Security**, scroll down and click **Open Anyway** next to Jimmy, and confirm. After that it opens normally.
 
-**Claude:** for the built-in Claude chats, install [Claude Code](https://claude.com/claude-code) and sign in from
-Jimmy's Settings › Accounts. The editor itself works without it.
+**Claude and Codex:** for the built-in chats, open Settings › Claude Code & Codex setup in Jimmy to install and
+sign in to either one. The editor itself works without them.
 
 Free software under the GPL-3.0; the bundled software and its licences are listed in THIRD_PARTY.md.

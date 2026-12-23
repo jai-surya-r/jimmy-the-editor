@@ -15,11 +15,27 @@ function fpsRational(fps) {
   return `${Math.round(fps * 1000)}/1000`;
 }
 
+// Footage in the wide BT.2020 colours of HDR (iPhone HLG, PQ): how its colours are turned into the export's BT.709, or
+// null for ordinary footage. Playback (Chromium) shows such video on an ordinary screen with its brightness as it is
+// and its colours converted from BT.2020, and the export matches that: the same curve in and out (sRGB), BT.2020 to
+// BT.709 in between. Measured against the app's own player on HLG and PQ test patches: within a level or two of 255.
+// Without it the frames were read as BT.709 colours and the export came out faded.
+export function wideGamut(meta) {
+  if (!meta || meta.type !== 'video') return null;
+  const hdr = meta.colorTrc === 'arib-std-b67' || meta.colorTrc === 'smpte2084';
+  if (meta.colorPrimaries !== 'bt2020' && !hdr) return null;
+  return { range: meta.colorRange === 'pc' ? 'pc' : 'tv' };
+}
+
+// the filter for wideGamut()'s answer (YUV in, 10-bit 4:4:4 BT.709 out); ffmpeg's own colorspace filter, in every build
+const gamutFilter = (g) => `colorspace=ispace=bt2020ncl:iprimaries=bt2020:itrc=srgb:irange=${g.range}:space=bt709:primaries=bt709:trc=srgb:range=tv:format=yuv444p10`;
+
 export class DecodeStream {
   // ffmpeg: the binary; hw: { hwaccel, cuda } from decodePlan, or null for the CPU; priority: Settings ›
-  // Performance › priority ('normal', 'low' or 'idle'); crop: [x, y, w, h] of the w × h picture, all that is sent
-  constructor({ ffmpeg, file, srcStart, speed, fps, w, h, crop = null, threads = 2, hw = null, priority = 'low' }) {
-    Object.assign(this, { ffmpeg, file, srcStart, speed, fps, w, h, crop, threads, priority });
+  // Performance › priority ('normal', 'low' or 'idle'); crop: [x, y, w, h] of the w × h picture, all that is sent;
+  // gamut: wideGamut() of the file (HDR footage), or null
+  constructor({ ffmpeg, file, srcStart, speed, fps, w, h, crop = null, threads = 2, hw = null, priority = 'low', gamut = null }) {
+    Object.assign(this, { ffmpeg, file, srcStart, speed, fps, w, h, crop, threads, priority, gamut });
     this.hw = hw && !HW_UNREADABLE.has(file) ? hw : null;
     this.frameSize = (crop ? crop[2] * crop[3] : w * h) * 4;
     this.frames = [];
@@ -48,11 +64,15 @@ export class DecodeStream {
     const hw = this.hw;
     // cropped after scaling, so the pixels sent are exactly those of the whole picture
     const cut = this.crop ? `,crop=${this.crop[2]}:${this.crop[3]}:${this.crop[0]}:${this.crop[1]}` : '';
+    // HDR footage: its colours converted (wideGamut) once the frame is at its final size, before RGBA
+    const cs = this.gamut ? `,${gamutFilter(this.gamut)}` : '';
     const vf = hw?.cuda
-      ? `${timing},scale_cuda=${this.w}:${this.h}:interp_algo=bicubic:format=yuv444p,hwdownload,format=yuv444p${cut},format=rgba`
+      ? `${timing},scale_cuda=${this.w}:${this.h}:interp_algo=bicubic:format=yuv444p,hwdownload,format=yuv444p${cut}${cs},format=rgba`
       : hw?.qsv
-        ? `${timing},scale_qsv=w=${this.w}:h=${this.h}:format=nv12,hwdownload,format=nv12${cut},format=rgba`
-        : `${timing},scale=${this.w}:${this.h}:flags=bicubic,format=rgba${cut}`;
+        ? `${timing},scale_qsv=w=${this.w}:h=${this.h}:format=nv12,hwdownload,format=nv12${cut}${cs ? `,format=yuv420p${cs}` : ''},format=rgba`
+        : cs
+          ? `${timing},scale=${this.w}:${this.h}:flags=bicubic,format=yuv444p10le${cut}${cs},format=rgba`
+          : `${timing},scale=${this.w}:${this.h}:flags=bicubic,format=rgba${cut}`;
     const pre = hw ? ['-hwaccel', hw.hwaccel, ...(hw.cuda ? ['-hwaccel_output_format', 'cuda'] : hw.qsv ? ['-hwaccel_output_format', 'qsv'] : [])] : [];
     const n = String(this.threads);
     const p = spawn(this.ffmpeg, ['-threads', n, '-filter_threads', n, '-v', 'error', ...pre, '-ss', ss.toFixed(6), '-i', this.file,

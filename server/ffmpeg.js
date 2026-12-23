@@ -201,6 +201,10 @@ export async function probe(file) {
     codec: v?.codec_name || a?.codec_name || null,
     audioCodec: a?.codec_name || null,
     pixFmt: v?.pix_fmt || null,
+    // colour: HDR phone footage is BT.2020 with an HLG or PQ curve (exports convert its colours: decodestream.js)
+    colorPrimaries: (type === 'video' && v?.color_primaries) || null,
+    colorTrc: (type === 'video' && v?.color_transfer) || null,
+    colorRange: (type === 'video' && v?.color_range) || null,
     alpha: hasAlpha(v?.pix_fmt),
     sampleRate: a ? Number(a.sample_rate) : null,
     channels: a ? a.channels : null,

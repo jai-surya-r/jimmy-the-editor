@@ -13,6 +13,8 @@ export const GOLDEN_DIR = path.join(WORK, 'golden');
 export const PORT = Number(process.env.JIMMY_TEST_PORT) || 4455;
 if (PORT === 4377) throw new Error('4377 is the everyday Jimmy: use another port');
 const OWN = PORT === 4455 ? '' : `-${PORT}`;
+// the desktop app's data folder in a test
+export const APP_DATA = path.join(WORK, `app-data${OWN}`);
 const BASE = `http://127.0.0.1:${PORT}`;
 const CONFIG = path.join(ROOT, 'data', 'config.json');
 // JIMMY_APP=electron: run the desktop app (window hidden, its own data folder under tests/.work) instead of

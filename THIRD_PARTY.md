@@ -12,8 +12,8 @@ Software shipped with or built into Jimmy - The Editor, and its licences.
   so it has no x264/x265. CPU H.264 encoding uses OpenH264 instead.
 - **Source:** https://github.com/FFmpeg/FFmpeg (commit named in `SOURCE.txt`). Build scripts and the versions of the
   libraries compiled in: https://github.com/BtbN/FFmpeg-Builds.
-- **Not bundled on macOS yet:** no prebuilt LGPL build exists, so the Mac app uses an installed ffmpeg until one is
-  built from source (planned with the Mac CI build).
+- **macOS:** no prebuilt LGPL build exists, so the Mac app ships one built from FFmpeg's source by
+  `tools/build-ffmpeg-mac.sh` in the release workflow, with the same licence files next to the binaries.
 
 ### Libraries inside that FFmpeg build worth naming
 
@@ -34,12 +34,6 @@ Software shipped with or built into Jimmy - The Editor, and its licences.
   pulls in (@ghostery/adblocker, -content, -electron-preload, -extended-selectors, @ghostery/url-parser,
   @remusao/guess-url-type, small, smaz, smaz-compress, smaz-decompress, trie), all Mozilla Public License 2.0, used
   unchanged; source at https://github.com/ghostery/adblocker. tldts-experimental and tldts-core (MIT).
-- qrcode-generator (MIT, Kazuhiko Arase): the QR code for pairing a phone (server/phone.js).
-
-## Phone relay (relay/, deployed by the user to their own Cloudflare account)
-
-- Runs on Cloudflare Workers; deployed with Cloudflare's wrangler CLI (MIT or Apache-2.0), fetched by `npx` at deploy
-  time and not shipped with the app. The relay's own code is part of this repository (GPL-3.0).
 
 ## Filter lists (downloaded, not shipped)
 

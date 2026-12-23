@@ -63,6 +63,22 @@ const TOOLS = [
   { id: 'zoom', icon: 'zoomIn', title: 'Zoom tool — click to zoom in, Alt+click to zoom out' },
 ];
 
+// The review dots on the ruler (pink open, green resolved): the newest version of the sequence that has comments (a
+// newer export without any yet doesn't hide them), plus the comments still open on its older versions
+export function reviewMarksFor(seq, reviews) {
+  if (!seq || !reviews) return [];
+  const vs = reviews.versions.filter((v) => v.sequence === seq.id).sort((a, b) => b.number - a.number);
+  const byVersion = new Map();
+  for (const c of reviews.comments) (byVersion.get(c.version) || byVersion.set(c.version, []).get(c.version)).push(c);
+  const main = vs.find((v) => byVersion.has(v.id));
+  if (!main) return [];
+  const out = [];
+  for (const v of vs) {
+    for (const c of byVersion.get(v.id) || []) if (v === main || (!c.resolved && v.number < main.number)) out.push({ t: (v.start || 0) + c.t, resolved: c.resolved });
+  }
+  return out;
+}
+
 export function Timeline({ tab }) {
   const doc = useStore(tab.store, (s) => s.doc);
   const mediaStatus = useStore(tab.store, (s) => s.mediaStatus);
@@ -147,13 +163,7 @@ export function Timeline({ tab }) {
     return m;
   }, [seq]);
 
-  const reviewMarks = useMemo(() => {
-    if (!seq || !reviews) return [];
-    const vs = reviews.versions.filter((v) => v.sequence === seq.id).sort((a, b) => b.number - a.number);
-    if (!vs.length) return [];
-    const v = vs[0];
-    return reviews.comments.filter((c) => c.version === v.id).map((c) => ({ t: (v.start || 0) + c.t, resolved: c.resolved }));
-  }, [seq, reviews]);
+  const reviewMarks = useMemo(() => reviewMarksFor(seq, reviews), [seq, reviews]);
 
   // draw ruler + lane canvases
   useLayoutEffect(() => {

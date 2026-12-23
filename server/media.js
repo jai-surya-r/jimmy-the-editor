@@ -176,6 +176,8 @@ export class MediaService {
       let meta = await readJson(this.cacheFile(handle, key, 'meta.json'));
       // probed before start timecodes were read (Step 62): probe again, once
       if (meta && meta.type === 'video' && !('timecode' in meta)) meta = null;
+      // probed before colours were read (Step 134: HDR footage exported faded): probe again, once
+      if (meta && meta.type === 'video' && !('colorPrimaries' in meta)) meta = null;
       if (!meta) {
         try {
           meta = await this.probeQueue.push(() => probe(abs), 0);

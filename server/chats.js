@@ -15,7 +15,7 @@ import { getConfig, updateConfig } from './config.js';
 import { sessionSettingsFile } from './claudehooks.js';
 import { ensureClaudeMd } from './claudemd.js';
 import { historyDir, projectChats, bringChat, chatName } from './chathistory.js';
-import { codexModels, fetchCodexModels, loadCodexHistory, runCodexTurn, codexEventToLog, codexSessionFile, codexUsage, codexLatestLimits, codexHome, codexChats, bringCodexChat } from './codex.js';
+import { codexModels, fetchCodexModels, loadCodexHistory, runCodexTurn, runCodexAppTurn, codexEventToLog, codexSessionFile, codexUsage, codexLatestLimits, codexHome, codexChats, bringCodexChat, codexMcpList, CODEX_APPS } from './codex.js';
 
 const isWin = process.platform === 'win32';
 const MAX_LOG = 4000;
@@ -141,7 +141,7 @@ function loadHistory(configDir, cwd, sessionId) {
 }
 
 export class ChatManager {
-  constructor({ port, emit, accountOf, codexAccountOf, codexAccounts, agentOf, linkOf, onSession, onEvent }) {
+  constructor({ port, emit, accountOf, codexAccountOf, codexAccounts, agentOf, linkOf, onSession }) {
     this.accountOf = accountOf || (() => null);
     // the project's Codex account (its Codex home folder; null = the default) and every Codex account ({ name, dir })
     this.codexAccountOf = codexAccountOf || (() => null);
@@ -150,9 +150,6 @@ export class ChatManager {
     // the sequence a chat is linked to ({ id, name } or null), and a hook for when a chat learns its session id
     this.linkOf = linkOf || (() => null);
     this.onSession = onSession || (() => {});
-    // a Claude chat needs the person (a question or a permission) or ended a reply: (s, 'ask' | 'done' | 'error', info)
-    // (messages to the phone, server/phone.js)
-    this.onEvent = onEvent || (() => {});
     this.port = port;
     this.emit = emit;
     this.sessions = new Map(); // projectId -> the chat shown in the panel
@@ -510,6 +507,7 @@ export class ChatManager {
   // (Claude Code's reload_skills / reload_plugins, not while it is busy: then the last answer); the ones turned off
   // aren't listed by Claude Code any more, so the off list adds them.
   async tools(projectId) {
+    if (this.agentOf(projectId) === 'codex') return this.codexTools(projectId);
     const s = this.sessions.get(projectId);
     const live = s?.running && s.agent !== 'codex' && s.proc ? s : null;
     // the choices of the account the chat runs on (no chat: the project's account)
@@ -533,7 +531,27 @@ export class ChatManager {
   // Turn one on or off for every chat on the account this project's chat uses. MCP servers change at once in every
   // running chat on that account; skills and plugins from a chat's next start (the editor restarts the chat on
   // screen when it is idle). Returns whether a restart is needed.
+  // Codex: the account's MCP servers (its config.toml) and ChatGPT apps, each on or off for every Codex chat on that
+  // account (applied to each message as -c overrides; Codex's own settings are left as they are)
+  async codexTools(projectId) {
+    const home = codexHome(this.codexAccountOf(projectId));
+    const off = chatOff(home);
+    let servers = [];
+    try { servers = await codexMcpList(home); } catch { /* Codex not installed: only what is off */ }
+    const mcp = servers.filter((x) => x.enabled !== false).map((x) => ({ name: x.name, status: off.mcp.includes(x.name) ? 'disabled' : 'enabled', tools: null, on: !off.mcp.includes(x.name) }));
+    mcp.push({ name: CODEX_APPS, status: off.mcp.includes(CODEX_APPS) ? 'disabled' : 'enabled', tools: null, on: !off.mcp.includes(CODEX_APPS), description: "Connectors from the ChatGPT account this Codex account is signed in with" });
+    return { running: true, busy: !!this.sessions.get(projectId)?.busy, agent: 'codex', account: home, mcp: mcp.sort((a, b) => a.name.localeCompare(b.name)), skills: [], plugins: [] };
+  }
   async setTool(projectId, kind, name, on) {
+    if (this.agentOf(projectId) === 'codex') {
+      if (kind !== 'mcp' || typeof name !== 'string' || !name) throw new Error('bad tool');
+      const home = codexHome(this.codexAccountOf(projectId));
+      const off = chatOff(home);
+      const set = new Set(off.mcp);
+      if (on) set.delete(name); else set.add(name);
+      await updateConfig({ chatOffBy: { ...(getConfig().chatOffBy || {}), [offKey(home)]: { ...off, mcp: [...set] } } });
+      return { restart: false };
+    }
     const s0 = this.sessions.get(projectId);
     const configDir = s0?.running && s0.agent !== 'codex' && s0.proc ? s0.configDir : this.accountOf(projectId);
     const key = offKey(configDir);
@@ -563,7 +581,7 @@ export class ChatManager {
       agent: 'codex', projectId, cwd, proc: null, configDir: null, running: true, busy: false, model: model || '',
       // Codex has levels of its own (ultra…): any its list offered
       effort: /^[a-z]+$/.test(effort || '') ? effort : '', permissionMode, sessionId: last?.id || null, startedAt: Date.now(),
-      log: last ? loadCodexHistory(last.file).slice(-MAX_LOG) : [], context: null, pending: new Map(),
+      log: last ? loadCodexHistory(last.file).slice(-MAX_LOG) : [], context: null, pending: new Map(), lastCallAt: last ? (() => { try { return fs.statSync(last.file).mtimeMs; } catch { return null; } })() : null,
       kit: kit || null, codexHome: home,
     };
     if (last) { s.file = last.file; this.codexRead(s); }
@@ -575,7 +593,15 @@ export class ChatManager {
 
   codexTurn(s, text, files) {
     let body = String(text || '');
-    if (body.trim() === '/compact' || s.busy) return false; // Codex compacts on its own; one turn at a time
+    if (s.busy) return false; // one turn at a time
+    // Compact (the button) and Auto compact, the same rules as Claude's: Codex has no command for it, but compacts a
+    // chat past model_auto_compact_token_limit as the turn starts, so a low limit for one turn compacts it now
+    // (Compact: a short turn that only does that; the auto rules: before the person's message)
+    const asked = body.trim() === '/compact';
+    if (asked && !s.sessionId) return false;
+    const ctx = s.context || 0;
+    const auto = !asked && s.sessionId && getConfig().chatAutoCompact !== false && (ctx >= AUTO_COMPACT_WARM || (ctx >= AUTO_COMPACT_COLD && cacheCold(s)));
+    if (asked) body = 'Jimmy compacted this chat to keep it small. Reply with just: Compacted.';
     // the project was moved to another Codex account: this chat goes on there (its thread copied over)
     const home = codexHome(this.codexAccountOf(s.projectId));
     if (home !== s.codexHome) {
@@ -597,7 +623,19 @@ export class ChatManager {
     s.busy = true;
     s.turnStart = Date.now();
     const turnId = `t${s.turnStart.toString(36)}`;
-    this.push(s, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: body || '(image)' }] }, local: true });
+    if (asked) this.push(s, { type: 'note', text: 'Compacting the chat (Codex replaces it with a summary)…' });
+    else {
+      if (auto) this.push(s, { type: 'note', text: ctx >= AUTO_COMPACT_WARM ? `Compacting first: the chat is over ${Math.round(AUTO_COMPACT_WARM / 1000)}k tokens (Auto compact, under the message box).` : `Compacting first: the cache has run out and the chat is over ${Math.round(AUTO_COMPACT_COLD / 1000)}k tokens. Your message goes right after.` });
+      this.push(s, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: body || '(image)' }] }, local: true });
+    }
+    // the connectors switched off for this Codex account (Chat tools), and the compact
+    const off = chatOff(s.codexHome);
+    const config = [];
+    for (const n of off.mcp) {
+      if (n === CODEX_APPS) config.push('features.apps=false');
+      else if (/^[\w-]+$/.test(n)) config.push(`mcp_servers.${n}.enabled=false`);
+    }
+    if (asked || auto) config.push('model_auto_compact_token_limit=1000');
     const env = { ...process.env, CLAUDE_EDIT_URL: `http://127.0.0.1:${this.port}`, CLAUDE_EDIT_PROJECT: s.projectId, ...scriptEnv(),
       PATH: [path.join(APP_DIR, 'bin'), process.env.PATH || process.env.Path || ''].join(path.delimiter) };
     delete env.Path;
@@ -605,14 +643,29 @@ export class ChatManager {
     let ended = false, lastError = '';
     // Claude gets the project's IP kit as a plugin; Codex is told where it is when its chat begins
     const kitNote = !s.sessionId && s.kit ? `${codexKitNote(s.kit)}\n\n` : '';
-    s.proc = runCodexTurn({
-      cwd: s.cwd, env, home: s.codexHome, threadId: s.sessionId, model: s.model, effort: s.effort, permissionMode: s.permissionMode, images, prompt: kitNote + (body || 'See the attached image.'),
+    // Ask / Edits: each command asks first (codex app-server); Auto and Plan run as `codex exec`
+    const manual = s.permissionMode !== 'auto' && s.permissionMode !== 'plan';
+    s.proc = (manual ? runCodexAppTurn : runCodexTurn)({
+      cwd: s.cwd, env, home: s.codexHome, threadId: s.sessionId, model: s.model, effort: s.effort, permissionMode: s.permissionMode, images, prompt: kitNote + (body || 'See the attached image.'), config,
+      acceptEdits: s.permissionMode === 'acceptEdits',
+      // a command (or file change) Codex wants to run: a permission card, as Claude's
+      onApproval: (a, reply) => {
+        if (s.dead) { reply('cancel'); return; }
+        const id = `cxa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const req = a.kind === 'command'
+          ? { type: 'permission', id, tool: 'Bash', input: { command: a.command, ...(a.reason ? { description: a.reason } : {}) }, description: a.reason || undefined }
+          : { type: 'permission', id, tool: 'Edit', input: { file_path: a.cwd || s.cwd, ...(a.reason ? { description: a.reason } : {}) }, description: a.reason || 'Codex wants to change files' };
+        s.pending.set(id, { ...req, reply });
+        this.push(s, req);
+        if (!this.shown(s)) this.notice(s, 'ask');
+      },
       onEvent: (e) => {
         if (s.dead) return;
         if (e.type === 'thread.started' && e.thread_id) { s.sessionId = e.thread_id; this.status(s); return; }
         if (e.type === 'turn.completed') {
           const u = e.usage || {};
           ended = true;
+          s.lastCallAt = Date.now();
           this.push(s, { type: 'result', usage: { input: u.input_tokens || 0, cached: u.cached_input_tokens || 0, output: u.output_tokens || 0 } });
           return;
         }
@@ -630,21 +683,17 @@ export class ChatManager {
         if (s.dead) return;
         s.proc = null;
         s.busy = false;
+        for (const [id, r] of [...s.pending]) if (r.reply) { s.pending.delete(id); this.push(s, { type: 'permission-answer', id, behavior: 'deny' }); }
         if (!ended && !s.interrupted) {
           err = `${lastError}\n${err}`;
           const signIn = /not logged in|log ?in|sign in|401|unauthori[sz]ed/i.test(err);
           this.push(s, { type: 'result', isError: true, error: signIn ? 'Codex is not signed in (OpenAI login).'
             : err.trim().split('\n').slice(-6).join('\n') || `Codex exited (code ${code}). Is the Codex CLI installed? Run "codex" once in a terminal.` });
         }
-        const stopped = s.interrupted; // (pressed Stop: no message to the phone)
         s.interrupted = false;
         this.codexRead(s);
         this.status(s);
         if (ended) this.notice(s, 'done');
-        if (!stopped) {
-          const failed = s.log[s.log.length - 1]?.type === 'result' && s.log[s.log.length - 1].isError;
-          try { this.onEvent(s, failed ? 'error' : 'done', { title: this.chatTitle(s), durationMs: Date.now() - (s.turnStart || Date.now()), text: failed ? String(s.log[s.log.length - 1].error || '') : this.lastReply(s), turn: this.turnInfo(s) }); } catch (err) { console.warn('[chats] event:', err.message); }
-        }
       },
     });
     this.status(s);
@@ -775,7 +824,6 @@ export class ChatManager {
         s.pending.set(m.request_id, req);
         this.push(s, req);
         if (!this.shown(s)) this.notice(s, 'ask');
-        try { this.onEvent(s, 'ask', { title: this.chatTitle(s), tool: req.tool, input: req.input, description: req.description, rid: m.request_id }); } catch (err) { console.warn('[chats] event:', err.message); }
       } else {
         this.write(s, { type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'Not supported' } });
       }
@@ -832,9 +880,6 @@ export class ChatManager {
       this.refreshMcp(s);
       this.status(s);
       if (!quiet || m.is_error) this.notice(s, m.is_error ? 'error' : 'done');
-      if (!quiet || m.is_error) {
-        try { this.onEvent(s, m.is_error ? 'error' : 'done', { title: this.chatTitle(s), durationMs: m.duration_ms || 0, text: m.is_error ? String(m.result || '') : this.lastReply(s), turn: this.turnInfo(s) }); } catch (err) { console.warn('[chats] event:', err.message); }
-      }
       s.quiet = false;
       // a message held back while the chat compacted (cache cold): it goes now
       if (s.afterCompact) {
@@ -902,47 +947,6 @@ export class ChatManager {
     const first = s.log.find((m) => m.type === 'user' && !m.parent && (typeof m.message?.content === 'string' ? !NOT_SAID_RE.test(m.message.content) : m.message?.content?.some?.(said)))?.message.content;
     const text = typeof first === 'string' ? first : Array.isArray(first) ? first.find(said)?.text : '';
     return chatName(s.sessionId) || String(text || 'Chat').replace(/\s+/g, ' ').trim().slice(0, 60);
-  }
-
-  // the text of Claude's last reply in this turn (its last message with text)
-  lastReply(s) {
-    for (let i = s.log.length - 1; i >= 0; i--) {
-      const m = s.log[i];
-      if (m.type === 'user' && !m.parent) break;
-      if (m.type !== 'assistant' || m.parent) continue;
-      const text = (Array.isArray(m.message?.content) ? m.message.content : []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
-      if (text) return text;
-    }
-    return '';
-  }
-
-  // this turn, for the phone: what was asked (its prompt), Claude's to-do list (its last TodoWrite) and how many tools it used
-  turnInfo(s) {
-    let prompt = '', todos = null, tools = 0;
-    for (let i = s.log.length - 1; i >= 0; i--) {
-      const m = s.log[i];
-      if (m.parent) continue;
-      const content = m.message?.content;
-      if (m.type === 'assistant' && Array.isArray(content)) {
-        for (const b of content) {
-          if (b.type !== 'tool_use') continue;
-          tools++;
-          if (!todos && b.name === 'TodoWrite' && Array.isArray(b.input?.todos)) todos = b.input.todos.map((t) => ({ text: String(t.content || t.activeForm || ''), status: String(t.status || 'pending') }));
-        }
-      }
-      if (m.type === 'user') {
-        const text = typeof content === 'string' ? (NOT_SAID_RE.test(content) ? '' : content) : Array.isArray(content) ? content.filter((b) => b.type === 'text' && !NOT_SAID_RE.test(b.text || '')).map((b) => b.text).join('\n') : '';
-        if (text.trim()) { prompt = text.trim(); break; }
-      }
-    }
-    return { prompt, todos, tools };
-  }
-
-  // what the project's chats are doing now, for the phone: [{ title, busy, since, waiting, compacting, tasks: [desc] }]
-  activity(projectId) {
-    return [this.sessions.get(projectId), ...(this.background.get(projectId) || [])].filter((x) => x?.running && x.agent !== 'codex')
-      .map((x) => ({ title: this.chatTitle(x), busy: !!x.busy, since: x.busy ? x.turnStart || null : null, waiting: x.pending.size > 0, compacting: !!x.compacting, tasks: [...(x.tasks?.values() || [])].map((t) => String(t.desc || 'a background task')) }))
-      .filter((x) => x.busy || x.waiting || x.compacting || x.tasks.length);
   }
 
   // the project's running chats, for the history list: [{ sessionId, busy, waiting, shown }]
@@ -1075,6 +1079,11 @@ export class ChatManager {
     const req = s?.pending.get(id);
     if (!req) return false;
     s.pending.delete(id);
+    if (req.reply) { // a Codex approval
+      req.reply(r.behavior === 'allow' ? (r.always ? 'acceptForSession' : 'accept') : r.interrupt ? 'cancel' : 'decline');
+      this.push(s, { type: 'permission-answer', id, behavior: r.behavior, always: !!r.always });
+      return true;
+    }
     const response = r.behavior === 'allow'
       ? { behavior: 'allow', updatedInput: r.updatedInput || req.input, ...(r.always && req.suggestions?.length ? { updatedPermissions: req.suggestions } : {}) }
       : { behavior: 'deny', message: r.message || 'The user denied this action.', ...(r.interrupt ? { interrupt: true } : {}) };

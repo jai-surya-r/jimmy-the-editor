@@ -1,7 +1,7 @@
 {
   "name": "claude-edit",
   "productName": "Jimmy - The Editor",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "A local, Claude-driven video editor: timeline, bins, sequences, tabs, embedded Claude Code, Frame.io-style review.",
   "license": "GPL-3.0-or-later",
   "author": "Jai Surya R",
@@ -33,7 +33,6 @@
     "@xterm/xterm": "^6.0.0",
     "htm": "^3.1.1",
     "preact": "^10.29.8",
-    "qrcode-generator": "2.0.4",
     "ws": "^8.18.0"
   },
   "devDependencies": {

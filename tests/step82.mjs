@@ -4,7 +4,7 @@
 //   JIMMY_APP=electron node tests/step82.mjs
 import fs from 'node:fs';
 import path from 'node:path';
-import { startServer, openGolden, api, PORT, WORK, GOLDEN_DIR } from './lib/server.mjs';
+import { startServer, openGolden, api, PORT, WORK, GOLDEN_DIR, APP_DATA } from './lib/server.mjs';
 
 if (process.env.JIMMY_APP !== 'electron') { console.error('run with JIMMY_APP=electron'); process.exit(1); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -189,7 +189,7 @@ try {
   const label1 = await page.call(() => document.querySelector('.chip.autofix').textContent.trim());
   ok(label0 !== 'Auto-fix off' && label1 === 'Auto-fix off', `the switch turns auto-fix off (${label0} → ${label1})`);
   ok((await api('GET', `/api/p/${id}/autofix`)).on === false, 'the server keeps it');
-  const cfg = JSON.parse(fs.readFileSync(path.join(WORK, 'app-data', 'config.json'), 'utf8'));
+  const cfg = JSON.parse(fs.readFileSync(path.join(APP_DATA, 'config.json'), 'utf8'));
   ok(cfg.projectAutofix?.[id] === false, "…in the app's config.json (so it survives a restart)");
   await page.call((pid) => { localStorage.removeItem(`ce.autofix.${pid}`); localStorage.setItem('ce.tabs', '[]'); location.reload(); }, id);
   await sleep(1500);

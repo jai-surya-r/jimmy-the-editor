@@ -196,6 +196,13 @@ export function decodePlan(spec, media) {
   if (codec === 'h264' && media.pixFmt && !/^(yuvj?420p|nv12)$/.test(media.pixFmt)) return null;
   const v = vendor(spec.dec);
   if (!v) return null;
+  // Footage a phone or camera marked as turned (a rotation in its metadata): ffmpeg turns it upright only on frames in
+  // memory. Left on the card (CUDA, Quick Sync) the frame stayed sideways and was squeezed into the upright size, so
+  // exports came out stretched. It still decodes on the card, each frame brought back (Intel through D3D11 on Windows).
+  if (media.rotation) {
+    const hwaccel = v.decode === 'qsv' ? (process.platform === 'win32' ? 'd3d11va' : null) : v.decode;
+    return hwaccel ? { hwaccel, cuda: false, qsv: false } : null;
+  }
   return { hwaccel: v.decode, cuda: v.decode === 'cuda', qsv: v.decode === 'qsv' };
 }
 

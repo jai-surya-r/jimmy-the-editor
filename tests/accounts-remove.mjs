@@ -5,7 +5,7 @@
 //   JIMMY_APP=electron node tests/accounts-remove.mjs [folder for a screenshot]
 import fs from 'node:fs';
 import path from 'node:path';
-import { startServer, api, WORK, PORT } from './lib/server.mjs';
+import { startServer, api, WORK, PORT, APP_DATA } from './lib/server.mjs';
 
 if (process.env.JIMMY_APP !== 'electron') { console.error('run with JIMMY_APP=electron'); process.exit(1); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -17,7 +17,7 @@ const HOME = path.join(BASE, 'home');
 const TRASH = path.join(BASE, 'trash');
 const PS = path.join(BASE, 'Documents', 'WindowsPowerShell', 'Microsoft.PowerShell_profile.ps1');
 const ZSH = path.join(BASE, '.zshrc');
-const CONFIG = path.join(WORK, 'app-data', 'config.json');
+const CONFIG = path.join(APP_DATA, 'config.json');
 fs.rmSync(BASE, { recursive: true, force: true });
 
 // scratch accounts: the default one and two more, each with a settings file and a chat

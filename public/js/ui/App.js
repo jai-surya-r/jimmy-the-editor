@@ -10,6 +10,7 @@ import { Home } from './Home.js';
 // export time left: "45s", "3m 20s", "1h 5m"
 export const etaText = (s) => { s = Math.max(0, Math.round(s)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`; };
 import { Bin } from './Bin.js';
+import { motionForPlayhead } from './motion.js';
 import { Viewer } from './Viewer.js';
 import { Timeline, handleTimelineKey } from './Timeline.js';
 import { Inspector } from './Inspector.js';
@@ -22,7 +23,6 @@ import { commandOf, shortcutLabel } from './keymap.js';
 import { MotionMode } from './MotionMode.js';
 import { BrowserMode, hasBrowser, listenBrowserShow } from './BrowserMode.js';
 import { startAutoFix } from './autofix.js';
-import { RemoteButton } from './phone.js';
 
 export function App() {
   const tabs = useStore(app, (s) => s.tabs);
@@ -103,7 +103,6 @@ function TopBar({ tabs, activeId, tab }) {
     <div class="topbar-right">
       ${!connected ? html`<span class="conn-badge" title="Reconnecting to the Jimmy server…"><span class="spinner spinner-xs"></span>Offline</span>` : null}
       ${tab?.projectId ? html`<${TabControls} tab=${tab} />` : null}
-      <${RemoteButton} />
       <${ActivityButton} />
       <${IconButton} icon="keyboard" title="Keyboard shortcuts" kbd=${shortcutLabel('app.shortcuts')} onClick=${() => openShortcuts()} />
       <${IconButton} icon="sliders" title="Settings" onClick=${() => openDialog(SettingsDialog, {})} />
@@ -157,9 +156,9 @@ function TabControls({ tab }) {
   return html`
     <${Segmented} class="mode-switch" value=${mode} onChange=${(m) => {
         tab.engine.pause();
-        // opening Motion with a motion-graphic clip selected edits that graphic
-        const clip = m === 'motion' && tab.seq?.clips.find((c) => tab.ui.get().selection?.includes(c.id) && tab.mediaById[c.media]?.motion);
-        tab.ui.set({ mode: m, ...(clip ? { motionMedia: clip.media } : {}) });
+        // opening Motion: the selected motion-graphic clip, else the one at (or nearest) the playhead
+        const mid = m === 'motion' && mode !== 'motion' && motionForPlayhead(tab);
+        tab.ui.set({ mode: m, ...(mid ? { motionMedia: mid } : {}) });
       }}
       options=${[{ value: 'edit', label: 'Edit', icon: 'scissors' }, { value: 'motion', label: 'Motion', icon: 'wand' }, { value: 'review', label: 'Review', icon: 'message', badge: openComments || null, title: openComments ? `Review · ${openComments} open comment${openComments === 1 ? '' : 's'}` : 'Review' },
         ...(hasBrowser() ? [{ value: 'browser', label: 'Browser', icon: 'globe', title: 'A browser inside Jimmy, shared with Claude (its logins stay in it)' }] : [])]} />
@@ -170,7 +169,8 @@ function TabControls({ tab }) {
 // Background work, in one small icon at the top that never changes size, so the tabs and controls beside it stay
 // put while things render: exports, motion graphics renders and proxies. A ring shows how far the thing in front is
 // (the export first, then a graphic, then a proxy); the badge counts what is running and waiting. Clicking opens
-// the list: each kind in its own section, with what each used to have in its own button (pause, reorder, make now).
+// the list: a tab for each kind (Videos, Graphics, Proxies, each with how many are pending), with what each used to
+// have in its own button (pause, reorder, make now).
 const SCHED_MODE = { idle: 'you are away: background work gets the whole machine', editing: 'you are editing: background work gets about 70%', playing: 'playing: background work gets about a third', scrubbing: 'scrubbing: background work gets about a third' };
 const DONE = ['done', 'error', 'canceled'];
 
@@ -180,6 +180,7 @@ function ActivityButton() {
   const jobs = useStore(app, (s) => s.jobs);
   const budget = useStore(app, (s) => s.server?.budget);
   const [open, setOpen] = useState(null); // fixed position of the panel while open
+  const [kind, setKind] = useState(null); // the tab picked in the list (null: the first with work)
   useEffect(() => {
     if (!open) return undefined;
     const close = (e) => { if (!e.target.closest('.jobs')) setOpen(null); };
@@ -204,8 +205,12 @@ function ActivityButton() {
     stack.length ? `${stack.length} graphic${stack.length > 1 ? 's' : ''}${graphic ? ` · ${Math.round((graphic.progress || 0) * 100)}%` : stack.every((x) => x.state === 'held') ? ', paused' : ', waiting'}` : null,
     queue.length ? `${queue.length} prox${queue.length > 1 ? 'ies' : 'y'}${proxy ? ` · ${Math.round((proxy.progress || 0) * 100)}%` : ''}` : null,
   ].filter(Boolean);
+  const pending = { video: activeExports.length, graphic: stack.length, proxy: queue.length };
+  const shown = kind || (pending.video ? 'video' : pending.graphic ? 'graphic' : pending.proxy ? 'proxy' : 'video');
+  const TABS = [['video', 'Videos', 'download'], ['graphic', 'Graphics', 'sparkle'], ['proxy', 'Proxies', 'film']];
   const toggle = (e) => {
     if (open) { setOpen(null); return; }
+    setKind(null);
     const r = e.currentTarget.getBoundingClientRect();
     setOpen({ top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) });
   };
@@ -224,10 +229,11 @@ function ActivityButton() {
     ${open ? html`<div class="jobs-pop" style=${{ top: `${open.top}px`, right: `${open.right}px` }}>
       <div class="jobs-pop-head"><b>Background work</b><div class="spacer"></div>
         <${IconButton} icon="x" size=${14} title="Close (Esc)" onClick=${() => setOpen(null)} /></div>
-      ${!exports.length && !stack.length && !queue.length ? html`<div class="stack-label">Nothing is running. Exports, motion graphics renders and proxies show up here while they are made.</div>` : null}
-      <${ExportsSection} list=${exports} active=${activeExports} budget=${budget} onClose=${() => setOpen(null)} />
-      <${MotionSection} stack=${stack} />
-      <${ProxySection} queue=${queue} budget=${budget} />
+      <div class="jobs-tabs" role="tablist">${TABS.map(([k, label, icon]) => html`<button role="tab" class="jobs-tab ${shown === k ? 'is-active' : ''}" aria-selected=${shown === k} data-kind=${k} onClick=${() => setKind(k)}>
+        <${Icon} name=${icon} size=${12} /><span>${label}</span>${pending[k] ? html`<span class="jobs-tab-count">${pending[k] > 99 ? '99+' : pending[k]}</span>` : null}</button>`)}</div>
+      ${shown === 'video' ? (exports.length ? html`<${ExportsSection} list=${exports} active=${activeExports} budget=${budget} onClose=${() => setOpen(null)} />` : html`<div class="stack-label">No exports yet. Videos and audio you export show up here while they are made, and stay listed when done.</div>`) : null}
+      ${shown === 'graphic' ? (stack.length ? html`<${MotionSection} stack=${stack} />` : html`<div class="stack-label">No motion graphics rendering or waiting.</div>`) : null}
+      ${shown === 'proxy' ? (queue.length ? html`<${ProxySection} queue=${queue} budget=${budget} />` : html`<div class="stack-label">No proxies being made or waiting.</div>`) : null}
     </div>` : null}
   </div>`;
 }

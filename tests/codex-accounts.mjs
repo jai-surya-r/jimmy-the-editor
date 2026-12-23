@@ -94,6 +94,29 @@ try {
   ok(last.args.includes('aaaaaaaa-home-chat') && norm(last.home) === norm(WORKACC), 'and continues there, on the work account');
   ok((await api('GET', `/api/p/${P}/chats`)).chats.find((c) => c.id === 'aaaaaaaa-home-chat')?.accounts.length === 2, '…the history then names both accounts for it');
 
+  // Chat tools: the work account's MCP servers and ChatGPT apps, switched off for its chats (as -c overrides)
+  fs.writeFileSync(path.join(WORKACC, 'mcp.json'), JSON.stringify([{ name: 'frame_tool', enabled: true }, { name: 'off_in_codex', enabled: false }]));
+  let tools = await api('GET', `/api/p/${P}/chat/tools`);
+  ok(tools.agent === 'codex' && tools.mcp.map((x) => x.name).join() === 'ChatGPT apps,frame_tool' && tools.mcp.every((x) => x.on), `Chat tools lists the account's MCP servers and ChatGPT apps (${tools.mcp.map((x) => x.name).join(', ')})`);
+  await api('POST', `/api/p/${P}/chat/tools`, { kind: 'mcp', name: 'frame_tool', on: false });
+  await api('POST', `/api/p/${P}/chat/tools`, { kind: 'mcp', name: 'ChatGPT apps', on: false });
+  tools = await api('GET', `/api/p/${P}/chat/tools`);
+  ok(tools.mcp.every((x) => !x.on), '…both can be switched off');
+  await api('POST', `/api/p/${P}/chat/send`, { text: 'Add a title' });
+  for (let i = 0; i < 100 && (await api('GET', `/api/p/${P}/chat`)).busy !== false; i++) await sleep(100);
+  await sleep(300);
+  let la = runs().at(-1).args.join(' ');
+  ok(/mcp_servers\.frame_tool\.enabled=false/.test(la) && /features\.apps=false/.test(la) && !/model_auto_compact/.test(la), `…and the next message runs without them (${la.match(/-c \S+=false/g)?.join(' ')})`);
+  await api('POST', `/api/p/${P}/chat/tools`, { kind: 'mcp', name: 'frame_tool', on: true });
+  await api('POST', `/api/p/${P}/chat/tools`, { kind: 'mcp', name: 'ChatGPT apps', on: true });
+  // Compact: a short turn that makes Codex compact the chat now (no "done" message, a note in the chat)
+  await api('POST', `/api/p/${P}/chat/send`, { text: '/compact' });
+  for (let i = 0; i < 100 && (await api('GET', `/api/p/${P}/chat`)).busy !== false; i++) await sleep(100);
+  await sleep(300);
+  la = runs().at(-1);
+  const clog = (await api('GET', `/api/p/${P}/chat`)).log || [];
+  ok(la.args.join(' ').includes('model_auto_compact_token_limit=1000') && /^Jimmy compacted this chat/.test(la.prompt) && !/frame_tool/.test(la.args.join(' ')), 'Compact: Codex compacts the chat now (its compact limit lowered for one short turn)');
+
   // New project with Codex on the work account
   const np = await api('POST', '/api/projects', { name: 'Codex New', location: BASE, agent: 'codex', codexAccount: WORKACC, useTemplate: false });
   const npT = await api('GET', `/api/p/${np.id}/terminal`);
