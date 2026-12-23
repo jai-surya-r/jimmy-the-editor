@@ -96,8 +96,6 @@ jobs:
           cache: npm
       - run: brew install ffmpeg
       - run: npm ci
-      - name: Codex installs and gives its sign-in page (OpenAI's own installer)
-        run: node tests/codex-install.mjs
       - name: Server tests (plain Node, Chrome render pages)
         run: >-
           node tests/run-suite.mjs "Server on macOS"
@@ -117,6 +115,10 @@ jobs:
           tests/gap-select.mjs tests/review-clear.mjs tests/snapshots.mjs tests/reframe.mjs tests/sync.mjs
           tests/nest-adjust.mjs tests/chat-stop.mjs tests/chat-speed.mjs tests/claude-priority.mjs tests/step82.mjs tests/layout.mjs
           tests/heavy-ui.mjs tests/labels-lightbox.mjs tests/welcome.mjs tests/limits-ae.mjs tests/step93.mjs tests/step97.mjs tests/step104.mjs tests/step125.mjs tests/claude-models.mjs
+      - name: Codex installs and gives its sign-in page (OpenAI's own installer)
+        # last: a real Codex on this Mac would be found before the tests' stand-in
+        if: always()
+        run: node tests/codex-install.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
