@@ -89,6 +89,11 @@ contextBridge.exposeInMainWorld('jimmyDirect', {
     const o = out;
     out = null;
     if (!o) return;
-    await new Promise((resolve) => { o.sock.end(resolve); o.sock.once('error', resolve); });
+    // The page's Node event loop sleeps until something happens in it: with no decoder running (a chunk of only text,
+    // solids or graphics) the closing never went out and the export stopped at 99%. setImmediate wakes the loop.
+    const wake = setInterval(() => setImmediate(() => {}), 50);
+    setImmediate(() => {});
+    await new Promise((resolve) => { o.sock.end(resolve); o.sock.once('error', resolve); o.sock.once('close', resolve); });
+    clearInterval(wake);
   },
 });
