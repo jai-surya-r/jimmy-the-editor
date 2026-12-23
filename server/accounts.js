@@ -47,10 +47,10 @@ function claudeEnv(configDir) {
 }
 
 // claude may be an .exe or an npm .cmd shim on Windows; the shell finds either.
-function runClaude(args, configDir) {
-  return spawn(isWin ? `claude ${args.join(' ')}` : 'claude', isWin ? [] : args, { env: claudeEnv(configDir), shell: isWin, windowsHide: true });
+export function runClaude(args, configDir, opts = {}) {
+  return spawn(isWin ? `claude ${args.join(' ')}` : 'claude', isWin ? [] : args, { env: claudeEnv(configDir), shell: isWin, windowsHide: true, ...opts });
 }
-function killTree(p) {
+export function killTree(p) {
   if (!p || p.exitCode != null) return;
   try {
     if (isWin && p.pid) spawn('taskkill', ['/pid', String(p.pid), '/t', '/f'], { windowsHide: true });

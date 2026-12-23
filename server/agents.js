@@ -49,6 +49,21 @@ export function findCommand(name) {
   return null;
 }
 
+// Says when an agent on this computer was updated (both update themselves, also while Jimmy runs): changes with the
+// installed program. Null when it isn't there (also for the moment an update takes to swap it).
+const NPM_PACKAGE = { claude: '@anthropic-ai/claude-code', codex: '@openai/codex' };
+export function agentStamp(name) {
+  const f = findCommand(name);
+  if (!f) return null;
+  try {
+    // npm's command file on Windows stays the same over updates: its package's version then
+    const pkg = path.join(path.dirname(f), 'node_modules', NPM_PACKAGE[name] || name, 'package.json');
+    if (isWin && fs.existsSync(pkg)) return `npm ${JSON.parse(fs.readFileSync(pkg, 'utf8')).version}`;
+    const real = fs.realpathSync(f), st = fs.statSync(real);
+    return `${real} ${st.size} ${Math.round(st.mtimeMs)}`;
+  } catch { return null; }
+}
+
 function run(cmd, args, timeoutMs = 15000) {
   const shell = isWin && /\.(cmd|bat)$/i.test(cmd);
   const r = spawnSync(shell ? `"${cmd}"` : cmd, args, { env: agentEnv(), encoding: 'utf8', timeout: timeoutMs, windowsHide: true, shell });

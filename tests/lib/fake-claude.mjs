@@ -18,6 +18,11 @@ function noisePng(seed, w = 640, h = 400) {
   for (let i = 0; i < raw.length; i++) { s = (s * 1664525 + 1013904223) >>> 0; raw[i] = i % (w * 3 + 1) === 0 ? 0 : s >>> 24; }
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw, { level: 1 })), chunk('IEND', Buffer.alloc(0))]).toString('base64');
 }
+// FAKE_CLAUDE_MODELS: a JSON file { version, models } it answers --version and "initialize" from, as read when it
+// starts (an account folder with its own models.json: that account's)
+const own = path.join(process.env.CLAUDE_CONFIG_DIR || '.', 'models.json');
+const offers = process.env.FAKE_CLAUDE_MODELS ? JSON.parse(fs.readFileSync(fs.existsSync(own) ? own : process.env.FAKE_CLAUDE_MODELS, 'utf8')) : null;
+if (offers && process.argv[2] === '--version') { process.stdout.write(`${offers.version} (Claude Code)\n`); process.exit(0); }
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const log = (o) => { if (process.env.FAKE_CLAUDE_LOG) fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, `${JSON.stringify(o)}\n`); };
 const session = 'fake-session-0001';
@@ -50,7 +55,8 @@ process.stdin.on('data', (d) => {
     try { m = JSON.parse(line); } catch { continue; }
     if (m.type === 'control_request') {
       log(m.request);
-      if (m.request.subtype === 'stop_task' && running.has(m.request.task_id)) {
+      if (offers && m.request.subtype === 'initialize') out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { models: offers.models } } });
+      else if (m.request.subtype === 'stop_task' && running.has(m.request.task_id)) {
         const id = m.request.task_id, tu = running.get(id);
         running.delete(id);
         out({ type: 'system', subtype: 'task_updated', task_id: id, patch: { status: 'killed', end_time: Date.now() }, session_id: session });

@@ -1038,6 +1038,9 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 
 /* composer */
 .cc-composer-wrap { padding: 4px 12px 8px; }
+.cc-update { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; padding: 6px 8px 6px 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--claude) 45%, transparent); background: var(--claude-soft); color: var(--text); font-size: 12px; line-height: 1.4; }
+.cc-update > span { flex: 1; min-width: 0; }
+.cc-update .btn { height: 26px; padding: 0 10px; font-size: 12px; white-space: nowrap; }
 .cc-composer { max-width: 760px; margin: 0 auto; border: 1px solid var(--line-2); border-radius: 16px; background: var(--panel-2); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.18); display: flex; flex-direction: column; transition: border-color .12s, box-shadow .12s; }
 .cc-composer:focus-within { border-color: var(--line-3); }
 .cc-composer.is-listening { border-color: var(--danger); box-shadow: 0 0 0 3px rgba(255, 77, 106, 0.15); }

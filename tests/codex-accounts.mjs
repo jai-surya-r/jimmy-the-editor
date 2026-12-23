@@ -5,7 +5,7 @@
 //   node tests/codex-accounts.mjs
 import fs from 'node:fs';
 import path from 'node:path';
-import { WORK, ROOT, startServer, api } from './lib/server.mjs';
+import { WORK, ROOT, startServer, api, PORT } from './lib/server.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
@@ -109,7 +109,7 @@ try {
   ok(lg.state === 'done' && lg.account?.loggedIn && /auth\.example\.test/.test(lg.url || ''), `…and finishes signed in, with the page's link for "didn't open" (${lg.state} ${lg.url})`);
   const out = (await api('POST', '/api/codex-accounts/logout', { dir: added.dir })).account;
   ok(out.loggedIn === false && !fs.existsSync(path.join(added.dir, 'auth.json')), 'Sign out');
-  const dup = await fetch(`http://127.0.0.1:4455/api/codex-accounts`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'work' }) });
+  const dup = await fetch(`http://127.0.0.1:${PORT}/api/codex-accounts`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'work' }) });
   ok(dup.status === 409, `an account name that's taken is refused (${dup.status})`);
 
   // Remove: the work account goes to the bin; the project goes back to the default
@@ -120,7 +120,7 @@ try {
   ok(rm.projects === 2 && rm.stopped === 1, `its chat ended and the project let go of it (${rm.stopped} chat, ${rm.projects} project)`);
   const after = await api('GET', `/api/p/${P}/terminal`);
   ok(norm(after.codexDir) === norm(DEF) && !(await api('GET', '/api/state')).codexHomeDir, 'the project is back on the default account, and so is Settings');
-  const defRm = await fetch(`http://127.0.0.1:4455/api/codex-accounts/remove`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dir: DEF }) });
+  const defRm = await fetch(`http://127.0.0.1:${PORT}/api/codex-accounts/remove`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dir: DEF }) });
   ok(defRm.status === 400 && fs.existsSync(DEF), `the default account can't be removed (${defRm.status})`);
 } finally {
   await srv.stop();

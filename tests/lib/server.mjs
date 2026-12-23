@@ -9,7 +9,10 @@ import { fileURLToPath } from 'node:url';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const WORK = path.join(ROOT, 'tests', '.work');
 export const GOLDEN_DIR = path.join(WORK, 'golden');
-export const PORT = 4455;
+// JIMMY_TEST_PORT: another port (with its own temp, log and app data), so independent tests can run side by side
+export const PORT = Number(process.env.JIMMY_TEST_PORT) || 4455;
+if (PORT === 4377) throw new Error('4377 is the everyday Jimmy: use another port');
+const OWN = PORT === 4455 ? '' : `-${PORT}`;
 const BASE = `http://127.0.0.1:${PORT}`;
 const CONFIG = path.join(ROOT, 'data', 'config.json');
 // JIMMY_APP=electron: run the desktop app (window hidden, its own data folder under tests/.work) instead of
@@ -31,17 +34,18 @@ async function answering() {
 }
 
 // Starts the server and returns { stop() }. Fails if something else already holds the port.
-export async function startServer({ env = {}, log = path.join(WORK, 'server.log'), visible = false } = {}) {
+// appArgs: more arguments for the desktop app (e.g. --background)
+export async function startServer({ env = {}, log = path.join(WORK, `server${OWN}.log`), visible = false, appArgs = [] } = {}) {
   if (await answering()) throw new Error(`port ${PORT} is already in use: stop that test server first`);
-  const tmp = path.join(WORK, 'tmp');
+  const tmp = path.join(WORK, `tmp${OWN}`);
   fs.mkdirSync(tmp, { recursive: true });
-  const backup = path.join(WORK, 'config.json.bak');
+  const backup = path.join(WORK, `config.json${OWN}.bak`);
   const hadConfig = fs.existsSync(CONFIG);
   if (hadConfig) fs.copyFileSync(CONFIG, backup);
   if (APP) {
     // A new data folder would greet the tests with "Use the graphics card for exports?" (asked once when a GPU that
     // helps is found), which takes keys and drops until answered: answer it as a person would, "Keep CPU".
-    const dataDir = env.JIMMY_DATA_DIR || path.join(WORK, 'app-data');
+    const dataDir = env.JIMMY_DATA_DIR || path.join(WORK, `app-data${OWN}`);
     const cfgFile = path.join(dataDir, 'config.json');
     let cfg = {};
     try { cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8')); } catch { /* new */ }
@@ -52,10 +56,10 @@ export async function startServer({ env = {}, log = path.join(WORK, 'server.log'
   }
   const out = fs.openSync(log, 'w');
   // --stay: no editor window ever connects, so without it the server auto-quits between test steps
-  const [exe, args] = APP_EXE ? [APP_EXE, visible ? [] : ['--hidden']] : APP ? [createRequire(import.meta.url)('electron'), ['.', ...(visible ? [] : ['--hidden'])]] : [process.execPath, ['server/index.js', '--stay']];
+  const [exe, args] = APP_EXE ? [APP_EXE, [...(visible ? [] : ['--hidden']), ...appArgs]] : APP ? [createRequire(import.meta.url)('electron'), ['.', ...(visible ? [] : ['--hidden']), ...appArgs]] : [process.execPath, ['server/index.js', '--stay']];
   const proc = spawn(exe, args, {
     cwd: ROOT, stdio: ['ignore', out, out],
-    env: { ...process.env, CLAUDE_EDIT_PORT: String(PORT), TEMP: tmp, TMP: tmp, TMPDIR: tmp, JIMMY_NO_WELCOME: '1', JIMMY_NO_MACHINE_TEST: '1', ...(APP ? { JIMMY_DATA_DIR: path.join(WORK, 'app-data') } : {}), ...env },
+    env: { ...process.env, CLAUDE_EDIT_PORT: String(PORT), TEMP: tmp, TMP: tmp, TMPDIR: tmp, JIMMY_NO_WELCOME: '1', JIMMY_NO_MACHINE_TEST: '1', ...(APP || OWN ? { JIMMY_DATA_DIR: path.join(WORK, `app-data${OWN}`) } : {}), ...env },
   });
   let exited = false;
   proc.on('exit', (code, sig) => { exited = true; try { fs.writeSync(out, `\n[test harness] the app exited (code ${code}, signal ${sig})\n`); } catch { /* closed */ } });

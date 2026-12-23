@@ -8,7 +8,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { APP_DIR, DATA_DIR, readJsonSafe, scriptEnv } from './util.js';
-import { agentPath } from './agents.js';
+import { agentPath, agentStamp } from './agents.js';
+import { fetchClaudeModels, claudeVersion, modelList, stopModelFetches } from './claudemodels.js';
 import { applyConfigDir, SESSION_VARS, accountStatus, DEFAULT_DIR } from './accounts.js';
 import { getConfig, updateConfig } from './config.js';
 import { sessionSettingsFile } from './claudehooks.js';
@@ -159,9 +160,14 @@ export class ChatManager {
     // (or need an answer), and switching back to one shows it as it is. Idle ones end after a while; their file stays.
     this.background = new Map();
     this.clients = new Map(); // projectId -> Set<ws>
-    // The CLI's model list (display names, effort levels) from the last session's initialize reply,
-    // kept on disk so the picker shows real names before a chat is started.
-    this.models = readJsonSafe(MODELS_FILE, null);
+    // Claude Code's model list per account (display names, effort levels; claudeModels below), kept on disk so the
+    // picker shows real names at once. (Before Step 135: one list for every account, from the last chat started.)
+    const saved = readJsonSafe(MODELS_FILE, null);
+    this._cm = new Map(Object.entries((!Array.isArray(saved) && saved?.accounts) || {}).filter(([, list]) => Array.isArray(list)).map(([k, list]) => [k, { list, asked: 0, asking: false, fresh: false }]));
+    // the installed agents, looked at once a minute: updated ones are asked for their models again right away
+    this.stamps = { claude: agentStamp('claude'), codex: agentStamp('codex') };
+    this.claudeVersion = null;
+    setInterval(() => this.watchAgents(), Number(process.env.JIMMY_TEST_AGENT_WATCH) || 60e3).unref();
     // last usage-limit report per Claude account (config dir), from the CLI's rate_limit_event
     this.limits = readJsonSafe(LIMITS_FILE, {}) || {};
   }
@@ -176,11 +182,69 @@ export class ChatManager {
     const home = codexHome(this.codexAccountOf(projectId));
     const models = agent === 'codex' ? this.codexModels(home) : null;
     // (an ended chat of the other agent says nothing about this one)
-    if (!s || (s.agent || 'claude') !== agent) return { running: false, agent, models: models || this.models, limits: agent === 'codex' ? this.codexLimits(home) : this.limitsFor(this.accountOf(projectId)), ...(agent === 'codex' ? { codexHome: home } : {}) };
+    if (!s || (s.agent || 'claude') !== agent) return { running: false, agent, models: models || this.claudeModels(this.accountOf(projectId)), limits: agent === 'codex' ? this.codexLimits(home) : this.limitsFor(this.accountOf(projectId)), ...(agent === 'codex' ? { codexHome: home } : {}) };
     if (agent === 'codex') return { running: s.running, agent, busy: s.busy, turnStart: s.busy ? s.turnStart : null, model: s.model, effort: s.effort, permissionMode: s.permissionMode, sessionId: s.sessionId, startedAt: s.startedAt, models,
       limits: this.codexLimits(home), context: s.context, contextWindow: s.contextWindow, codexHome: home };
-    return { running: s.running, agent, busy: s.busy, turnStart: s.busy ? s.turnStart : null, mcp: s.mcp || null, tasks: this.tasksInfo(s), shells: [...(s.shells?.keys() || [])], limits: this.limitsFor(s.configDir), model: s.model, effort: s.effort, permissionMode: s.permissionMode, sessionId: s.sessionId, startedAt: s.startedAt, models: s.models || this.models,
+    return { running: s.running, agent, busy: s.busy, turnStart: s.busy ? s.turnStart : null, mcp: s.mcp || null, tasks: this.tasksInfo(s), shells: [...(s.shells?.keys() || [])], limits: this.limitsFor(s.configDir), model: s.model, effort: s.effort, permissionMode: s.permissionMode, sessionId: s.sessionId, startedAt: s.startedAt, models: s.models || this.claudeModels(s.configDir), update: this.chatUpdate(s),
       context: s.context, contextWindow: s.contextWindow, compacting: !!s.compacting, lastCallAt: s.lastCallAt, cacheTtl: s.cacheTtl };
+  }
+
+  // Claude's model list for an account: the one last known, and every 30 minutes (and at first, and when Claude Code
+  // was updated) Claude Code is asked for the current one. When that changes, the open panels are told.
+  claudeModels(configDir) {
+    const key = offKey(configDir);
+    let c = this._cm.get(key);
+    if (!c) { c = { list: null, asked: 0, asking: false, fresh: false }; this._cm.set(key, c); }
+    if (!c.asking && Date.now() - c.asked > 30 * 60e3) {
+      c.asking = true;
+      c.asked = Date.now();
+      fetchClaudeModels(configDir).then((list) => {
+        c.asking = false;
+        if (list) this.setClaudeModels(key, list, true);
+      });
+    }
+    return c.list;
+  }
+  setClaudeModels(key, list, fresh = false) {
+    const c = this._cm.get(key) || { asked: 0, asking: false };
+    const changed = JSON.stringify(list) !== JSON.stringify(c.list);
+    this._cm.set(key, Object.assign(c, { list, fresh: fresh || !!c.fresh }));
+    if (!changed) return;
+    fs.promises.writeFile(MODELS_FILE, JSON.stringify({ accounts: Object.fromEntries([...this._cm].filter(([, x]) => x.list).map(([k, x]) => [k, x.list])) })).catch(() => {});
+    this.tellClaudePanels();
+  }
+  tellClaudePanels() {
+    for (const [id, set] of this.clients) if (set.size) { const i = this.info(id); if (i.agent !== 'codex') this.broadcast(id, { t: 'status', info: i }); }
+  }
+
+  // A running chat stays on the Claude Code it was started with: { version, models } when that was updated since, or
+  // the account got models this chat doesn't know (the panel then offers to restart the chat); null when up to date.
+  chatUpdate(s) {
+    if (!s.running || !s.models) return null;
+    const id = (m) => m.resolvedModel || m.value;
+    const has = new Set([...s.models.map(id), ...s.modelsAtStart]);
+    const models = [...new Set((this._cm.get(offKey(s.configDir))?.list || []).map(id))].filter((x) => !has.has(x));
+    const updated = !!s.stamp && !!this.stamps.claude && s.stamp !== this.stamps.claude;
+    return updated || models.length ? { version: updated ? this.claudeVersion : null, updated, models } : null;
+  }
+
+  watchAgents() {
+    for (const name of ['claude', 'codex']) {
+      const now = agentStamp(name);
+      if (!now || now === this.stamps[name]) continue;
+      this.stamps[name] = now;
+      if (name === 'codex') { for (const c of this._cx?.values() || []) c.asked = 0; continue; }
+      for (const c of this._cm.values()) c.asked = 0;
+      this.claudeVersion = null;
+      claudeVersion().then((v) => { this.claudeVersion = v; this.tellClaudePanels(); });
+    }
+    // (both ask again when it is time to)
+    for (const [id, set] of this.clients) {
+      if (!set.size) continue;
+      const s = this.sessions.get(id);
+      if ((s?.running ? s.agent || 'claude' : this.agentOf(id)) === 'codex') this.codexModels(codexHome(this.codexAccountOf(id)));
+      else this.claudeModels(s?.running ? s.configDir : this.accountOf(id));
+    }
   }
 
   // Codex's model list: its cache, read at most once a minute, and every 10 minutes (and at first) Codex is asked for
@@ -333,6 +397,8 @@ export class ChatManager {
       // when the model was last called for this chat, and how long the API keeps it cached after that
       lastCallAt: history.lastCallAt, cacheTtl: history.cacheTtl,
       pending: new Map(), buf: '', err: '',
+      // the Claude Code this chat runs on, and the models known when it started (chatUpdate)
+      stamp: agentStamp('claude'), modelsAtStart: (this.claudeModels(configDir) || []).map((m) => m.resolvedModel || m.value),
     };
 
     proc.stdin.on('error', () => {}); // a write racing the CLI's exit
@@ -689,9 +755,9 @@ export class ChatManager {
       const wait = s.waits?.get(r?.request_id);
       if (wait) { s.waits.delete(r.request_id); wait(r); return; }
       if (r?.request_id === s.initId && r.subtype === 'success' && Array.isArray(r.response?.models)) {
-        s.models = r.response.models.map((x) => ({ value: x.value, resolvedModel: x.resolvedModel, displayName: x.displayName, description: x.description, efforts: x.supportsEffort ? x.supportedEffortLevels || [] : [] }));
-        this.models = s.models;
-        fs.promises.writeFile(MODELS_FILE, JSON.stringify(s.models)).catch(() => {});
+        s.models = modelList(r.response.models);
+        // (once Claude Code was asked for the account's list, that one counts: a chat's can hold its own extras)
+        if (!this._cm.get(offKey(s.configDir))?.fresh) this.setClaudeModels(offKey(s.configDir), s.models);
         this.status(s);
       }
       return;
@@ -1072,6 +1138,7 @@ export class ChatManager {
   }
 
   killAll() {
+    stopModelFetches();
     for (const id of [...this.sessions.keys()]) this.kill(id);
     for (const set of this.background.values()) for (const s of [...set]) this.stop(s);
   }

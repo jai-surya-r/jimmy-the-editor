@@ -63,6 +63,24 @@ function modelOptions(list, keep = '', codex = false) {
   }
   return out;
 }
+// Claude Code was updated (or the account got a new model) while this chat was open: it keeps running on the old one
+// until it is restarted, on the same conversation. Info from the server (chats.js chatUpdate).
+function ChatUpdate({ pid, info }) {
+  const [going, setGoing] = useState(false);
+  const u = info?.update;
+  if (!u) return null;
+  const wait = info.busy || info.compacting || info.tasks?.length || info.shells?.length;
+  const names = u.models.map(prettyModel).join(', ');
+  const restart = async () => {
+    setGoing(true);
+    try { await startChat(pid, info.sessionId ? 'resume' : 'new', info.sessionId || undefined, info.sessionId ? { restart: true } : {}); } catch (e) { notify(e.message, 'error'); }
+    setGoing(false);
+  };
+  return html`<div class="cc-update"><${Icon} name="refresh" size=${13} />
+    <span>${u.updated ? `Claude Code was updated${u.version ? ` to ${u.version}` : ''}.` : ''}${names ? ` New: ${names}.` : ''} Restart this chat to use it.</span>
+    <button class="btn btn-sm" disabled=${going || !!wait} title=${wait ? 'Available when Claude has finished' : 'The conversation stays as it is'} onClick=${restart}>${going ? 'Restarting…' : 'Restart chat'}</button></div>`;
+}
+
 export const PERMISSION_MODES = [
   { value: 'default', label: 'Ask before edits', short: 'Ask', icon: 'lock' },
   { value: 'acceptEdits', label: 'Auto-accept file edits', short: 'Edits', icon: 'check' },
@@ -963,6 +981,7 @@ Output: ${u.output.toLocaleString()} (Claude's writing and thinking)`;
     </div>
 
     <div class="cc-composer-wrap">
+      ${codex ? null : html`<${ChatUpdate} pid=${pid} info=${info} />`}
       <${ChatTarget} tab=${tab} target=${target} />
       <div class=${`cc-composer ${voice.on ? 'is-listening' : ''} ${target.away ? 'is-away' : ''}`}>
         ${files.length ? html`<div class="cc-files">${files.map((f, i) => html`<div class="cc-file" title=${f.name}>
