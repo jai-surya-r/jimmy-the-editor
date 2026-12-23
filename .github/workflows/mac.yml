@@ -96,6 +96,8 @@ jobs:
           cache: npm
       - run: brew install ffmpeg
       - run: npm ci
+      - name: Codex installs and gives its sign-in page (OpenAI's own installer)
+        run: node tests/codex-install.mjs
       - name: Server tests (plain Node, Chrome render pages)
         run: >-
           node tests/run-suite.mjs "Server on macOS"
@@ -202,6 +204,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run fetch-ffmpeg
+      - name: Codex installs and gives its sign-in page (OpenAI's own installer)
+        run: node tests/codex-install.mjs
       - name: Build the installer and the zip
         run: npx electron-builder --win --publish never
         env:

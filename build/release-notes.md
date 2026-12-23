@@ -4,6 +4,7 @@ A video editor you edit together with Claude or Codex.
 
 - **New models appear by themselves**, for Claude and Codex, per account. If Claude Code updates while a chat is open, Jimmy offers to restart it on the new version.
 - **Codex asks first:** in Ask and Edits modes it shows a permission card for each command, instead of running read-only. Its MCP servers, ChatGPT apps and compacting are now controlled from the chat, like Claude's.
+- **Signing in to Codex works with any default browser.** Jimmy now opens the sign-in page itself; before, nothing appeared if your browser came from the Microsoft Store. **Install** uses OpenAI's own installer, so it no longer needs Node.js. (Added on 24 December: if you downloaded 0.1.6 before then, download it again.)
 - **Exports:** HDR phone footage keeps the player's colours, rotated phone footage comes out upright, and a taken file name asks Replace or Don't replace. Exports with only text or graphics no longer stop at 99%.
 - **Background work** is sorted into Videos, Graphics and Proxies, with how many are pending.
 - **Editing:** review dots are back on the timeline, and the Motion tab opens the graphic at the playhead.

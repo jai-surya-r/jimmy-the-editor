@@ -56,7 +56,7 @@ More detail: [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md). ffmpeg and the browse
 On first start Jimmy checks for Claude Code and Codex. You can reopen this any time from **Settings › Claude Code & Codex setup…**.
 
 1. **Install** the agent you want, if it's missing: Jimmy runs the maker's own installer. You can also install [Claude Code](https://claude.com/claude-code) or the Codex CLI yourself.
-2. **Sign in.** Your browser opens the agent's own sign-in page. Jimmy never sees your email or password.
+2. **Sign in.** Your browser opens the agent's own sign-in page, and Jimmy's window updates when you're done. If no page appears, click **Open it here** in that window. Jimmy never sees your email or password.
 
 You need an account with Anthropic or OpenAI that includes the agent, and its usage limits apply.
 
@@ -279,6 +279,7 @@ These are the defaults. Change them from the keyboard button in the top bar.
 
 - **Windows or macOS won't open the app:** it isn't signed or notarized. Follow the steps in [Install](#1-install).
 - **The agent isn't found or signed in:** open **Settings › Claude Code & Codex setup…**.
+- **Codex sign-in doesn't finish:** cancel it and try again. Codex waits for your browser on port 1455 of your own computer, so another Codex sign-in left open elsewhere can get in the way.
 - **A new model isn't in the menu:** open a project and wait a few seconds. The list is what the agent offers your account, so accounts can differ. Jimmy doesn't update the agent itself: if Claude Code or Codex is old, update it.
 - **Media offline:** click the red *offline* badge in the bin and locate one file. The others in the same folder follow.
 - **"project.json can't be read":** the file has a mistake, usually from a half-finished edit. Click **Ask Claude to fix** or **Restore last good version**.

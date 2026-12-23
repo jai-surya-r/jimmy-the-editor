@@ -16,15 +16,12 @@ if (args[0] === 'debug' && args[1] === 'models') {
   process.stdout.write(fs.readFileSync(fs.existsSync(own) ? own : process.env.FAKE_CODEX_CATALOG, 'utf8'));
   process.exit(0);
 }
-// sign-in: `login` writes auth.json in CODEX_HOME (after printing a sign-in link), `logout` removes it, `login status` says which
+// sign-in: the app-server's account/login/start gives a link, then writes auth.json in CODEX_HOME and says completed (an
+// account folder with login-fails: refused); `logout` removes it, `login status` says which
 const auth = path.join(process.env.CODEX_HOME || '.', 'auth.json');
 if (args[0] === 'login' && args[1] === 'status') { process.stdout.write(fs.existsSync(auth) ? 'Logged in using ChatGPT\n' : 'Not logged in\n'); process.exit(fs.existsSync(auth) ? 0 : 1); }
-if (args[0] === 'login') {
-  process.stdout.write('Starting local login server on http://localhost:1455.\nIf your browser did not open, navigate to this URL to authenticate:\n\nhttps://auth.example.test/oauth/authorize?fake=1\n');
-  setTimeout(() => { fs.writeFileSync(auth, '{"fake":true}'); process.stdout.write('Successfully logged in\n'); process.exit(0); }, 600);
-}
 // `mcp list --json`: the account folder's mcp.json ([{ name, enabled }]), else none
-else if (args[0] === 'mcp' && args[1] === 'list') { const f = path.join(process.env.CODEX_HOME || '.', 'mcp.json'); process.stdout.write(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '[]'); process.exit(0); }
+if (args[0] === 'mcp' && args[1] === 'list') { const f = path.join(process.env.CODEX_HOME || '.', 'mcp.json'); process.stdout.write(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '[]'); process.exit(0); }
 else if (args[0] === 'logout') { fs.rmSync(auth, { force: true }); process.stdout.write('Successfully logged out\n'); process.exit(0); }
 else if (args[0] === 'app-server') appServer();
 else if (args[0] !== 'exec') process.exit(1);
@@ -116,7 +113,11 @@ function appServer() {
       if (m.id != null && !m.method) { asks.get(m.id)?.(m.result?.decision || 'decline'); asks.delete(m.id); continue; }
       const p = m.params || {};
       if (m.method === 'initialize') send({ id: m.id, result: { userAgent: 'fake', codexHome: process.env.CODEX_HOME } });
-      else if (m.method === 'thread/start') { thread = `00000000-fake-4000-8000-${String(Date.now()).slice(-12)}`; model = p.model || ''; send({ id: m.id, result: { thread: { id: thread } } }); send({ method: 'thread/started', params: { thread: { id: thread } } }); }
+      else if (m.method === 'account/login/start') {
+        send({ id: m.id, result: { type: 'chatgpt', loginId: 'l1', authUrl: 'https://auth.example.test/oauth/authorize?fake=1' } });
+        const bad = fs.existsSync(path.join(process.env.CODEX_HOME, 'login-fails'));
+        setTimeout(() => { if (!bad) fs.writeFileSync(auth, '{"fake":true}'); send({ method: 'account/login/completed', params: { loginId: 'l1', success: !bad, error: bad ? 'Access denied' : null } }); }, 600);
+      } else if (m.method === 'thread/start') { thread = `00000000-fake-4000-8000-${String(Date.now()).slice(-12)}`; model = p.model || ''; send({ id: m.id, result: { thread: { id: thread } } }); send({ method: 'thread/started', params: { thread: { id: thread } } }); }
       else if (m.method === 'thread/resume') { thread = p.threadId; model = p.model || ''; send({ id: m.id, result: { thread: { id: thread } } }); }
       else if (m.method === 'turn/start') {
         const extra = [...(started ? ['resume', thread] : []), ...(model ? ['-m', model] : []), ...(p.effort ? ['-c', `model_reasoning_effort=${p.effort}`] : [])];

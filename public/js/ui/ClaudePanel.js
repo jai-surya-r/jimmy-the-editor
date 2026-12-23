@@ -1,6 +1,7 @@
 // Claude panel: the chat view (default) or the embedded Claude Code terminal, one per project. Terminals live outside Preact so they survive
 // tab switches; the panel just re-attaches the xterm element.
 import { html, Icon, IconButton, Select, Button } from './common.js';
+import { openCodexAccounts } from './codexaccounts.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -451,7 +452,7 @@ function TerminalView({ tab, info, agent, folder, dir, profiles, setProfile, cod
             <${Select} class="select-sm" value=${codexValue(info?.codexDir, codexProfiles)} onChange=${setCodexProfile}
               options=${codexProfiles.map((p) => ({ value: p.isDefault ? '' : p.dir, label: p.name }))} />
           </label>` : null}
-          ${agent === 'codex' ? html`<button class="link-btn" disabled=${busy} onClick=${() => start('login')}>Sign in to Codex (ChatGPT account)…</button>` : null}
+          ${agent === 'codex' ? html`<button class="link-btn" disabled=${busy} onClick=${() => openCodexAccounts({ signIn: info?.codexDir || 'default' })}>Sign in to Codex (ChatGPT account)…</button>` : null}
         </div>
       </div>` : null}
     </div>`;

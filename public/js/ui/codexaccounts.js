@@ -1,5 +1,5 @@
 // Codex accounts: see which are signed in, sign in or out, add another or remove one. Each account is a Codex home
-// folder (~/.codex, ~/.codex-work…). Signing in is Codex's own browser sign-in (`codex login`), started by the server
+// folder (~/.codex, ~/.codex-work…). Signing in is Codex's own browser sign-in, started by the server
 // for the chosen folder; nothing is typed into this app.
 import { html, Modal, Button, Icon } from './common.js';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -11,7 +11,7 @@ import { confirmDialog } from './dialogs.js';
 const PLAN = { plus: 'Plus', pro: 'Pro', prolite: 'Pro Lite', team: 'Team', business: 'Business', enterprise: 'Enterprise', edu: 'Edu', free: 'Free' };
 const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 
-// signIn: an account folder to start signing in to right away (e.g. the one a chat just failed on)
+// signIn: an account folder to start signing in to right away (e.g. the one a chat just failed on), or 'default'
 export function CodexAccountsDialog({ close, onBack, signIn }) {
   const [accounts, setAccounts] = useState(null);
   const [login, setLogin] = useState(null);
@@ -29,7 +29,7 @@ export function CodexAccountsDialog({ close, onBack, signIn }) {
     load(true).then((list) => {
       if (!signIn || started.current) return;
       started.current = true;
-      const a = (list || []).find((x) => norm(x.dir) === norm(signIn));
+      const a = (list || []).find((x) => (signIn === 'default' ? x.isDefault : norm(x.dir) === norm(signIn)));
       if (a && !a.loggedIn) begin(a.dir);
     });
   }, []);
@@ -110,7 +110,7 @@ export function CodexAccountsDialog({ close, onBack, signIn }) {
 
       ${waitingFor ? html`<div class="acct-login">
         <div class="acct-login-head"><span class="spinner spinner-xs"></span><b>Signing in to ${waitingFor.name}…</b></div>
-        <div>OpenAI's sign-in page opened in your browser. Sign in with the ChatGPT account for ${waitingFor.name} and this window updates by itself.</div>
+        <div>OpenAI's sign-in page opens in your browser. Sign in with the ChatGPT account for ${waitingFor.name} and this window updates by itself.</div>
         ${login.url ? html`<div><button class="link-btn" onClick=${() => window.open(login.url, '_blank', 'noopener')}><${Icon} name="external" size=${12} /> The page didn't open? Open it here</button></div>` : null}
         <div><${Button} onClick=${cancel}>Cancel sign-in</${Button}></div>
       </div>` : null}

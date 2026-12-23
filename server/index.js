@@ -21,7 +21,7 @@ import { PrerenderManager } from './prerender.js';
 import { listSnapshots, takeSnapshot, restoreSnapshot } from './snapshots.js';
 import { getTranscript, saveTranscript } from './transcripts.js';
 import { audioLag } from './audiosync.js';
-import { agentStatus, installAgent, installJob, makeGlobal, startCodexLogin, codexLoginState, afterEffectsApp } from './agents.js';
+import { agentStatus, installAgent, installJob, makeGlobal, afterEffectsApp } from './agents.js';
 import { aeCall, aeLive } from './aehost.js';
 import { missingMedia, relinkMedia } from './relink.js';
 import { listAccounts, addProfile, removeProfile, startLogin, getLogin, sendLoginCode, cancelLogin, cancelAllLogins, signOut } from './accounts.js';
@@ -1238,8 +1238,9 @@ route('GET', '/api/p/:id/chat', async (_req, { id }) => {
 });
 
 // Claude accounts (profile folders): status, add, sign in, sign out. See server/accounts.js.
-// the coding agents: installed? signed in? (first start); install / Codex sign-in on the user's click
-route('GET', '/api/agents', async () => ({ agents: agentStatus(), accounts: process.env.JIMMY_FAKE_AGENTS === 'none' ? [] : await listAccounts({ fresh: true }) }));
+// the coding agents: installed? signed in? (first start); install on the user's click
+route('GET', '/api/agents', async () => ({ agents: agentStatus(), accounts: process.env.JIMMY_FAKE_AGENTS === 'none' ? [] : await listAccounts({ fresh: true }),
+  codexAccounts: process.env.JIMMY_FAKE_AGENTS === 'none' ? [] : await listCodexAccounts({ fresh: true }) }));
 route('POST', '/api/agents/install', async (req) => ({ job: installAgent(String((await readJsonBody(req)).agent || '')) }));
 // put an installed agent's folder on the user's PATH, so it works in every terminal (agents.js addToUserPath)
 route('POST', '/api/agents/global', async (req) => {
@@ -1248,8 +1249,6 @@ route('POST', '/api/agents/global', async (req) => {
   return r;
 });
 route('GET', '/api/agents/install/:agent', async (_req, { agent }) => ({ job: installJob(agent) }));
-route('POST', '/api/agents/codex/login', async () => startCodexLogin());
-route('GET', '/api/agents/codex/login', async () => ({ login: codexLoginState() }));
 route('GET', '/api/accounts', async (_req, _p, url) => ({ accounts: await listAccounts({ fresh: url.searchParams.has('fresh') }) }));
 route('POST', '/api/accounts', async (req) => ({ account: await addProfile((await readJsonBody(req)).name) }));
 route('POST', '/api/accounts/login', async (req) => ({ login: startLogin((await readJsonBody(req)).dir) }));

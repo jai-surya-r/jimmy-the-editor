@@ -2,15 +2,16 @@
 // ~/.codex-work, each with its own sign-in, settings and chat history, the way Claude accounts are folders
 // (accounts.js). A project uses the one chosen for it; nothing switches accounts by itself.
 //
-// Signing in and out is Codex's own (`codex login`, `codex logout`, `codex login status`), run with CODEX_HOME set to
-// the account's folder. The browser opens OpenAI's sign-in page; Jimmy never sees the email, password or token.
+// Signing in and out is Codex's own (its app-server's account/login, `codex logout`, `codex login status`), run with
+// CODEX_HOME set to the account's folder. The browser opens OpenAI's sign-in page; Jimmy never sees the email, password
+// or token.
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { uid } from '../public/js/core/model.js';
-import { agentPath } from './agents.js';
+import { agentPath, openInBrowser } from './agents.js';
 import { moveToTrash } from './accounts.js';
 import { codexHome, codexLatestLimits } from './codex.js';
 
@@ -130,8 +131,9 @@ export async function codexSignOut(dir) {
   return { ...profile, ...(await codexAccountStatus(profile.dir, { fresh: true })) };
 }
 
-// ------------------------------------------------------------------ sign-in (`codex login`: one at a time, as it
-// listens on a fixed local port for the browser to come back)
+// ------------------------------------------------------------------ sign-in: one at a time, as Codex listens on a
+// fixed local port for the browser to come back. Codex's app-server gives the page's address and Jimmy opens it:
+// `codex login` opens it itself, which does nothing when the default browser is a Microsoft Store app.
 
 let login = null;
 const publicLogin = (l) => ({ id: l.id, dir: l.dir, state: l.state, url: l.url, message: l.message, account: l.account || null });
@@ -142,25 +144,44 @@ export function startCodexLoginFor(dir) {
   const l = { id: uid('cxlogin'), dir: profile.dir, state: 'waiting', url: null, message: null, out: '' };
   login = l;
   let proc;
-  try { proc = run(['login'], profile.dir); } catch (e) { l.state = 'error'; l.message = e.message; return publicLogin(l); }
+  try { proc = run(['app-server'], profile.dir); } catch (e) { l.state = 'error'; l.message = e.message; return publicLogin(l); }
   l.proc = proc;
-  const onText = (d) => { l.out = (l.out + d).slice(-8000); const m = /https:\/\/\S+/.exec(l.out); if (m && !l.url) l.url = m[0]; };
-  proc.stdout.on('data', onText);
-  proc.stderr.on('data', onText);
+  const send = (m) => { try { proc.stdin.write(`${JSON.stringify(m)}\n`); } catch { /* gone */ } };
+  let buf = '';
+  proc.stdout.on('data', (d) => {
+    buf += d;
+    for (let i; (i = buf.indexOf('\n')) >= 0;) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      let m;
+      try { m = JSON.parse(line); } catch { continue; }
+      if (l.state !== 'waiting') return;
+      if (m.id === 1 && m.result) { send({ method: 'initialized' }); send({ id: 2, method: 'account/login/start', params: { type: 'chatgpt' } }); }
+      else if (m.id === 2 && m.result?.authUrl) { l.url = m.result.authUrl; openInBrowser(l.url); }
+      else if (m.error || m.id === 2) end(m.error?.message || 'Codex did not give a sign-in page. Update Codex and try again.');
+      else if (m.method === 'account/login/completed') end(m.params?.success ? null : m.params?.error || 'Sign-in did not finish.');
+    }
+  });
+  proc.stderr.on('data', (d) => { l.out = (l.out + d).slice(-8000); });
   proc.stdin.on('error', () => {});
+  // Codex said how it went (why: null when signed in): its server isn't needed any more
+  const end = (why) => { l.why = why; finish(0).finally(() => killTree(proc)); };
   const finish = async (code, e) => {
     clearTimeout(l.timer);
-    if (l.state !== 'waiting') return;
+    if (l.state !== 'waiting' || l.finishing) return;
+    l.finishing = true;
     const status = await codexAccountStatus(profile.dir, { fresh: true });
+    if (l.state !== 'waiting') return; // canceled meanwhile
     l.account = { ...profile, ...status };
-    if (status.loggedIn && !e) { l.state = 'done'; return; }
+    if (status.loggedIn && !e && !l.why) { l.state = 'done'; return; }
     l.state = 'error';
     const last = l.out.replace(/https:\/\/\S+/g, '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean).pop();
     l.message = e?.code === 'ENOENT' || !status.installed ? 'Codex is not installed (the "codex" command was not found). Install it from Settings › Claude Code & Codex setup.'
-      : last || `Sign-in did not finish (exit code ${code}).`;
+      : l.why || last || `Sign-in did not finish (exit code ${code}).`;
   };
   proc.on('error', (e) => finish(-1, e));
   proc.on('close', (code) => finish(code));
+  send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'jimmy', title: 'Jimmy - The Editor', version: '1' } } });
   l.timer = setTimeout(() => { if (l.state === 'waiting') { l.state = 'error'; l.message = 'Sign-in timed out. Try again.'; killTree(proc); } }, 10 * 60 * 1000);
   return publicLogin(l);
 }

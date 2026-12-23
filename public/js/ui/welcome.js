@@ -8,6 +8,7 @@ import { get, post } from '../core/api.js';
 import { app, activeTab } from '../core/app.js';
 import { openDialog, overlays, notify } from '../core/notify.js';
 import { openAccounts } from './accounts.js';
+import { openCodexAccounts } from './codexaccounts.js';
 
 const KEY = { skipSetup: 'jimmy.setup.skip', home: 'jimmy.tour.home', editor: 'jimmy.tour.editor' };
 // Kept by the server (config.json "seen"): the window's own storage doesn't last in the desktop app. The window's
@@ -28,42 +29,34 @@ const ls = {
 export async function agentsReady() {
   const r = await get('/api/agents');
   const claudeIn = (r.accounts || []).some((a) => a.loggedIn);
-  return { ...r, claudeIn, ready: claudeIn || !!r.agents?.codex?.loggedIn };
+  const codexIn = !!r.agents?.codex?.loggedIn || (r.codexAccounts || []).some((a) => a.loggedIn);
+  return { ...r, claudeIn, codexIn, ready: claudeIn || codexIn };
 }
 
 export function SetupDialog({ close, then }) {
   const [st, setSt] = useState(null);
   const [jobs, setJobs] = useState({});
-  const [codexLogin, setCodexLogin] = useState(null);
   const load = () => agentsReady().then(setSt).catch((e) => notify(e.message, 'error'));
   useEffect(() => { load(); }, []);
-  // follow running installs and the Codex sign-in
+  // follow running installs
   useEffect(() => {
     const running = Object.entries(jobs).filter(([, j]) => j?.state === 'running');
-    if (!running.length && codexLogin?.state !== 'running') return undefined;
+    if (!running.length) return undefined;
     const id = setInterval(async () => {
       for (const [a] of running) {
         const j = (await get(`/api/agents/install/${a}`).catch(() => null))?.job;
         if (j) setJobs((x) => ({ ...x, [a]: j }));
         if (j && j.state !== 'running') load();
       }
-      if (codexLogin?.state === 'running') {
-        const l = (await get('/api/agents/codex/login').catch(() => null))?.login;
-        if (l) setCodexLogin(l);
-        if (l && l.state !== 'running') load();
-      }
     }, 1200);
     return () => clearInterval(id);
-  }, [JSON.stringify(jobs), codexLogin?.state]);
+  }, [JSON.stringify(jobs)]);
   const install = async (agent) => {
     try { const { job } = await post('/api/agents/install', { agent }); setJobs((x) => ({ ...x, [agent]: job })); } catch (e) { notify(e.message, 'error'); }
   };
   // installed, but only Jimmy can find it (Windows: its folder isn't on PATH): put it there
   const makeGlobal = async (agent) => {
     try { await post('/api/agents/global', { agent }); notify(`${agent === 'claude' ? 'Claude Code' : 'Codex'} now works in any new terminal.`, 'success'); load(); } catch (e) { notify(e.message, 'error'); }
-  };
-  const signInCodex = async () => {
-    try { setCodexLogin(await post('/api/agents/codex/login')); } catch (e) { notify(e.message, 'error'); }
   };
   const finish = () => { close(true); then?.(); };
   const claude = st?.agents?.claude, codex = st?.agents?.codex;
@@ -85,6 +78,7 @@ export function SetupDialog({ close, then }) {
     </div>`;
   };
   const who = (st?.accounts || []).filter((a) => a.loggedIn).map((a) => a.email || a.name).join(', ');
+  const codexWho = (st?.codexAccounts || []).filter((a) => a.loggedIn).map((a) => a.name).join(', ');
   return html`<${Modal} title="Welcome to Jimmy" onClose=${finish} width=${620} class="setup-dialog"
     footer=${html`<span class="setup-skip">You can come back to this in Settings › Getting started.</span>
       <div class="spacer"></div><${Button} kind=${st?.ready ? 'primary' : 'default'} onClick=${finish}>${st?.ready ? 'Continue' : 'Not now'}</${Button}>`}>
@@ -93,10 +87,9 @@ export function SetupDialog({ close, then }) {
     <div class="setup-cards">
       ${card('Claude Code', 'C', claude, !!st?.claudeIn, who, 'claude', () => { close(true); openAccounts({ onBack: () => openDialog(SetupDialog, { then }) }); },
         'Anthropic\'s agent. Needs a Claude account (Pro or Max) or an Anthropic API key. Recommended: Jimmy is built around it.')}
-      ${card('Codex', 'X', codex, !!codex?.loggedIn, codex?.loggedIn ? 'signed in' : '', 'codex', signInCodex,
+      ${card('Codex', 'X', codex, !!st?.codexIn, codexWho, 'codex', () => { close(true); openCodexAccounts({ signIn: 'default', onBack: () => openDialog(SetupDialog, { then }) }); },
         'OpenAI\'s agent. Needs a ChatGPT account (Plus or above). Pick it per project in the chat panel.')}
     </div>
-    ${codexLogin?.state === 'running' ? html`<div class="setup-job"><span class="spinner spinner-xs"></span>Finish signing in to Codex in your browser…</div>` : null}
     <div class="dialog-hint">Install runs the maker's own installer (it isn't bundled with Jimmy: it updates itself). Signing in happens in your
       browser; Jimmy never sees your email, password or key.</div>
   </${Modal}>`;

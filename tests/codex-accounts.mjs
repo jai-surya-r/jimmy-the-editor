@@ -16,7 +16,7 @@ const norm = (p) => path.resolve(String(p || '')).toLowerCase();
 const BASE = path.join(WORK, 'codex-accounts');
 fs.rmSync(BASE, { recursive: true, force: true });
 const PARENT = path.join(BASE, 'home'), DEF = path.join(PARENT, '.codex'), WORKACC = path.join(PARENT, '.codex-work');
-const BIN = path.join(BASE, 'bin'), PROJ = path.join(BASE, 'Accounts Project'), LOG = path.join(BASE, 'codex.jsonl'), TRASH = path.join(BASE, 'trash');
+const BIN = path.join(BASE, 'bin'), PROJ = path.join(BASE, 'Accounts Project'), LOG = path.join(BASE, 'codex.jsonl'), TRASH = path.join(BASE, 'trash'), OPENED = path.join(BASE, 'opened.txt');
 for (const d of [DEF, WORKACC, BIN, path.join(PROJ, '.claude-edit')]) fs.mkdirSync(d, { recursive: true });
 const model = (slug, name, priority) => ({ slug, display_name: name, priority, visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }] });
 fs.writeFileSync(path.join(DEF, 'models_cache.json'), JSON.stringify({ models: [model('home-model', 'Home Model', 1)] }));
@@ -46,7 +46,7 @@ fs.writeFileSync(path.join(PROJ, 'project.json'), JSON.stringify({ format: 'clau
 fs.writeFileSync(path.join(BASE, 'catalog.json'), JSON.stringify({ models: [] })); // `codex debug models` gives nothing: each cache is used
 
 const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
-const srv = await startServer({ env: { CODEX_HOME: DEF, JIMMY_CODEX_ACCOUNTS_DIR: PARENT, JIMMY_TRASH_DIR: TRASH, FAKE_CODEX_LOG: LOG, FAKE_CODEX_CATALOG: path.join(BASE, 'catalog.json'),
+const srv = await startServer({ env: { CODEX_HOME: DEF, JIMMY_CODEX_ACCOUNTS_DIR: PARENT, JIMMY_TRASH_DIR: TRASH, JIMMY_OPEN_LOG: OPENED, FAKE_CODEX_LOG: LOG, FAKE_CODEX_CATALOG: path.join(BASE, 'catalog.json'),
   CLAUDE_CONFIG_DIR: path.join(BASE, 'claude-account'), [pathKey]: `${BIN}${path.delimiter}${process.env[pathKey]}` } });
 try {
   const state = await api('GET', '/api/state');
@@ -130,8 +130,16 @@ try {
   ok(lg.state === 'waiting', 'Sign in starts Codex\'s own sign-in');
   for (let i = 0; i < 50 && lg.state === 'waiting'; i++) { await sleep(200); lg = (await api('GET', `/api/codex-accounts/login/${lg.id}`)).login; }
   ok(lg.state === 'done' && lg.account?.loggedIn && /auth\.example\.test/.test(lg.url || ''), `…and finishes signed in, with the page's link for "didn't open" (${lg.state} ${lg.url})`);
+  const opened = () => (fs.existsSync(OPENED) ? fs.readFileSync(OPENED, 'utf8').trim().split('\n') : []);
+  ok(opened().length === 1 && opened()[0] === lg.url, `Jimmy opens the page itself, once (${opened().join(' ')})`);
   const out = (await api('POST', '/api/codex-accounts/logout', { dir: added.dir })).account;
   ok(out.loggedIn === false && !fs.existsSync(path.join(added.dir, 'auth.json')), 'Sign out');
+  fs.writeFileSync(path.join(added.dir, 'login-fails'), '');
+  lg = (await api('POST', '/api/codex-accounts/login', { dir: added.dir })).login;
+  for (let i = 0; i < 50 && lg.state === 'waiting'; i++) { await sleep(200); lg = (await api('GET', `/api/codex-accounts/login/${lg.id}`)).login; }
+  ok(lg.state === 'error' && lg.message === 'Access denied', `a refused sign-in says why (${lg.state}: ${lg.message})`);
+  const agents = await api('GET', '/api/agents');
+  ok(agents.codexAccounts?.length === 3 && agents.codexAccounts.some((a) => a.loggedIn), 'the setup window is told about every Codex account');
   const dup = await fetch(`http://127.0.0.1:${PORT}/api/codex-accounts`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'work' }) });
   ok(dup.status === 409, `an account name that's taken is refused (${dup.status})`);
 

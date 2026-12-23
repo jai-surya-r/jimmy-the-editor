@@ -3,12 +3,12 @@
 //
 // Neither agent is shipped inside Jimmy: Claude Code's licence doesn't allow passing it on, and both update
 // themselves. When one is missing, Install runs the maker's own installer (Claude Code: Anthropic's official
-// install script; Codex: OpenAI's npm package) — only when the user clicks it. Signing in is always the agent's
+// install script; Codex: OpenAI's) — only when the user clicks it. Signing in is always the agent's
 // own command in the user's browser; Jimmy never sees an email, password or token.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 
 const isWin = process.platform === 'win32';
 const home = os.homedir();
@@ -35,6 +35,15 @@ export function agentEnv(extra = {}) {
   delete env.Path;
   env.PATH = agentPath();
   return env;
+}
+
+// Opens a web page in the user's own browser, the way the system does. (Codex's own opening finds no program when the
+// default browser is a Microsoft Store app, and nothing appears.) JIMMY_OPEN_LOG (tests): written there instead.
+export function openInBrowser(url) {
+  if (!/^https?:\/\//i.test(url)) return;
+  if (process.env.JIMMY_OPEN_LOG) { fs.appendFileSync(process.env.JIMMY_OPEN_LOG, `${url}\n`); return; }
+  const [cmd, args] = isWin ? ['rundll32', ['url.dll,FileProtocolHandler', url]] : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url]];
+  execFile(cmd, args, () => {});
 }
 
 // The full path of a command, or null.
@@ -153,28 +162,22 @@ function installCommand(agent) {
       ? ['powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex']]
       : ['/bin/bash', ['-c', 'curl -fsSL https://claude.ai/install.sh | bash']];
   }
-  const npm = findCommand('npm');
-  if (npm) return [npm, ['install', '-g', '@openai/codex']];
-  if (!isWin && findCommand('brew')) return [findCommand('brew'), ['install', 'codex']];
-  return null;
+  return isWin
+    ? ['powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://chatgpt.com/codex/install.ps1 | iex']]
+    : ['/bin/bash', ['-c', 'curl -fsSL https://chatgpt.com/codex/install.sh | sh']];
 }
 export function installAgent(agent) {
   if (agent !== 'claude' && agent !== 'codex') throw new Error('Unknown agent');
   const cur = jobs.get(agent);
   if (cur?.state === 'running') return cur;
   const cmd = installCommand(agent);
-  if (!cmd) {
-    const job = { state: 'error', log: [], error: 'Codex installs with npm, which comes with Node.js. Install Node.js from nodejs.org, then click Install again.' };
-    jobs.set(agent, job);
-    return job;
-  }
   const job = { state: 'running', log: [], error: null, started: Date.now() };
   jobs.set(agent, job);
   const [exe, args] = cmd;
   const shell = isWin && /\.(cmd|bat)$/i.test(exe);
   let p;
   // (the test stand-in runs on the app's own Node: in the desktop app that is Electron run as Node)
-  try { p = spawn(shell ? `"${exe}"` : exe, args, { env: agentEnv(process.env.JIMMY_FAKE_INSTALL ? { ELECTRON_RUN_AS_NODE: '1' } : {}), windowsHide: true, shell }); } catch (e) { job.state = 'error'; job.error = e.message; return job; }
+  try { p = spawn(shell ? `"${exe}"` : exe, args, { env: agentEnv(process.env.JIMMY_FAKE_INSTALL ? { ELECTRON_RUN_AS_NODE: '1' } : { CODEX_NON_INTERACTIVE: '1' }), windowsHide: true, shell }); } catch (e) { job.state = 'error'; job.error = e.message; return job; }
   const add = (b) => { for (const l of String(b).split(/\r?\n/)) if (l.trim()) { job.log.push(l.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').slice(0, 300)); if (job.log.length > 200) job.log.shift(); } };
   p.stdout?.on('data', add);
   p.stderr?.on('data', add);
@@ -197,23 +200,6 @@ export function installAgent(agent) {
   return job;
 }
 export const installJob = (agent) => jobs.get(agent) || null;
-
-// Codex's own browser sign-in (`codex login`). Claude Code's is in accounts.js.
-let codexLogin = null;
-export function startCodexLogin() {
-  const p = findCommand('codex');
-  if (!p) throw new Error('Codex is not installed yet.');
-  if (codexLogin?.proc && codexLogin.proc.exitCode == null) return { state: 'running' };
-  const shell = isWin && /\.(cmd|bat)$/i.test(p);
-  const proc = spawn(shell ? `"${p}"` : p, ['login'], { env: agentEnv(), windowsHide: true, shell });
-  codexLogin = { proc, state: 'running', log: [] };
-  const add = (b) => { for (const l of String(b).split(/\r?\n/)) if (l.trim()) codexLogin.log.push(l.slice(0, 300)); };
-  proc.stdout?.on('data', add);
-  proc.stderr?.on('data', add);
-  proc.on('close', (code) => { codexLogin.state = code === 0 ? 'done' : 'error'; });
-  return { state: 'running' };
-}
-export const codexLoginState = () => (codexLogin ? { state: codexLogin.state, log: codexLogin.log.slice(-6) } : null);
 
 // Adobe After Effects on this computer (newest version), for "convert to AE project": its AfterFX / app path, or null.
 // JIMMY_FAKE_AE=none / a path: for tests.
